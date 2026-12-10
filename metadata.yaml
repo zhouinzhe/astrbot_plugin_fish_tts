@@ -1,0 +1,18 @@
+name: astrbot_plugin_fish_tts
+display_name: Fish TTS优化
+short_desc: Fish Audio 语音优化：短句转语音、长文发文字，支持 S2 情绪标签、多音色切换、语音缓存；所有设置和音色都在控制台页面里管理，手机也好用。
+desc: Fish TTS优化：直连 Fish Audio，短句开口说、长文发文字；支持 S2 情绪标签 [happy] [whispering]，发文字时自动去标签；可保存多个带备注的音色 ID 并随时切换；音色库和全部设置都在插件的「控制台」页面里管理、试听（手机上同样好用）；相同的短句自动复用缓存，不重复扣字数；定时主动任务发出的消息同样会转语音、去标签；另带语音记忆，让大模型知道自己发过什么语音、被引用的是哪一句。
+version: "3.8.0"
+astrbot_version: ">=4.30.0"
+author: zhouinzhe
+repo: https://github.com/zhouinzhe/astrbot_plugin_fish_tts
+category: media
+tags:
+  - tts
+  - fish-audio
+views:
+  - name: console
+    target: plugin_page
+    title: 控制台
+    description: 音色库 + 全部设置：保存多个音色、试听，所有设置项都能在这里修改，手机上也能用
+    icon: logo.png
