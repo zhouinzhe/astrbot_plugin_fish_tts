@@ -1,4 +1,4 @@
-import emotion as e
+from .. import emotion as e
 
 
 def strip(text, mode="english"):

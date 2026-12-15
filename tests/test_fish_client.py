@@ -1,10 +1,17 @@
 import asyncio
+import os
+import time
+from dataclasses import replace
+from unittest.mock import AsyncMock
 
-import fish_client as fc
+import pytest
+
+from .. import fish_client as fc
+from ..settings import build_settings
 
 
 def cfg(**kw):
-    return fc.FishConfig(api_key="k" * 16, **kw)
+    return replace(build_settings({}).fish, api_key="k" * 16, **kw)
 
 
 def test_endpoint():
@@ -21,26 +28,78 @@ def test_payload_only_changed_fields():
     assert p == {"text": "hi", "format": "mp3", "prosody": {"speed": 1.2}, "foo": 1}
 
 
-def test_cache_key_ignores_api_key():
-    p = fc.build_payload("hi", cfg())
-    assert fc.cache_key(p, cfg()) == fc.cache_key(p, fc.FishConfig(api_key="z" * 16))
-    assert fc.cache_key(p, cfg()) != fc.cache_key(p, cfg(model="s2-pro"))
+def test_extra_body_cannot_replace_voice():
+    extra = {"reference_id": "other"}
+    voice = cfg(reference_id="selected", extra_body=extra)
+    assert fc.build_payload("hi", voice)["reference_id"] == "selected"
+    assert "reference_id" not in fc.build_payload("hi", cfg(extra_body=extra))
 
 
-def test_cache_hit_skips_request(tmp_path):
+def test_each_synthesis_gets_its_own_audio(tmp_path):
     tts = fc.FishTTS(tmp_path)
-    calls = []
+    tts._request = AsyncMock(side_effect=[b"first", b"second", b"third"])
 
-    async def fake_request(url, headers, body, config):
-        calls.append(body)
-        return b"ID3audio"
+    async def run():
+        first = await tts.synthesize("晚安", cfg())
+        pair = await asyncio.gather(*(tts.synthesize("晚安", cfg()) for _ in range(2)))
+        return [first, *pair]
 
-    tts._request = fake_request
-    first = asyncio.run(tts.synthesize("晚安", cfg()))
-    second = asyncio.run(tts.synthesize("晚安", cfg()))
-    third = asyncio.run(tts.synthesize("晚安", cfg(), use_cache=False))
-    assert first == second and len(calls) == 2
-    assert third != first and third.read_bytes() == b"ID3audio"
+    paths = asyncio.run(run())
+    assert tts._request.await_count == len(set(paths)) == 3
+    assert all(p.parent == tmp_path and p.suffix == ".mp3" for p in paths)
+    assert [p.read_bytes() for p in paths] == [b"first", b"second", b"third"]
+    assert set(tmp_path.iterdir()) == set(paths)
+
+
+def test_short_timeout_still_attempts_request(tmp_path):
+    tts = fc.FishTTS(tmp_path)
+    tts._once = AsyncMock(return_value=b"audio")
+    path = asyncio.run(tts.synthesize("短句", cfg(timeout=0.25)))
+    assert path.read_bytes() == b"audio"
+    assert 0 < tts._once.await_args.args[-1] <= 0.25
+
+
+def test_cleanup_old_audio_only(tmp_path):
+    tts = fc.FishTTS(tmp_path)
+    old = tmp_path / "fish_tts_old.wav"
+    other = tmp_path / "unrelated.mp3"
+    fresh = tmp_path / "fish_tts_fresh.opus"
+    fresh.touch()
+    timestamp = time.time() - 3601
+    for path in (old, other):
+        path.touch()
+        os.utime(path, (timestamp, timestamp))
+    tts._cleanup()
+    assert set(tmp_path.iterdir()) == {fresh, other}
+
+
+def test_failed_write_leaves_no_file(tmp_path):
+    tts = fc.FishTTS(tmp_path)
+    with pytest.raises(TypeError):
+        tts._save("mp3", None)  # 模拟创建文件之后写入失败
+    assert not list(tmp_path.iterdir())
+
+
+def test_cancelled_write_removes_completed_audio(tmp_path, monkeypatch):
+    tts = fc.FishTTS(tmp_path)
+    tts._request = AsyncMock(return_value=b"audio")
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        pending = loop.create_future()
+        with monkeypatch.context() as patch:
+            patch.setattr(loop, "run_in_executor", lambda *args: pending)
+            task = asyncio.create_task(tts.synthesize("取消", cfg()))
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        path = tts._save("mp3", b"audio")
+        pending.set_result(path)
+        await asyncio.sleep(0)
+        assert not path.exists()
+
+    asyncio.run(run())
 
 
 def test_real_http_paths(tmp_path):
@@ -72,20 +131,15 @@ def test_real_http_paths(tmp_path):
         base = f"http://127.0.0.1:{port}"
         client = fc.FishTTS(tmp_path)
         try:
-            path = await client.synthesize("hi", cfg(api_base=base, cache=False))
+            path = await client.synthesize("hi", cfg(api_base=base))
             assert path.read_bytes() == b"ID3" and hits["n"] == 2
-            try:
-                await client.synthesize("json", cfg(api_base=base, cache=False))
-                raise AssertionError("应该报错")
-            except fc.FishError as exc:
-                assert "不是音频" in str(exc)
-            try:
+            with pytest.raises(fc.FishError, match="不是音频"):
+                await client.synthesize("json", cfg(api_base=base))
+            with pytest.raises(fc.FishError, match="超时"):
                 await client.synthesize(
-                    "slow", cfg(api_base=base, cache=False, timeout=1.5, retries=0)
+                    "slow", cfg(api_base=base, timeout=1.5, retries=0)
                 )
-                raise AssertionError("应该超时")
-            except fc.FishError as exc:
-                assert "超时" in str(exc)
+            assert list(tmp_path.iterdir()) == [path]
         finally:
             await client.close()
             await runner.cleanup()

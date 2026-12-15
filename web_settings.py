@@ -13,10 +13,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-try:
-    from .voice_library import VoiceLibraryError, parse_voice_id
-except ImportError:  # 不是以包的方式加载时的兜底
-    from voice_library import VoiceLibraryError, parse_voice_id
+from .voice_library import VoiceLibraryError, parse_voice_id
 
 _TYPES = ("bool", "int", "float", "string", "text", "list")
 MISSING = object()  # 配置文件里原来没有这一项
@@ -24,8 +21,7 @@ MISSING = object()  # 配置文件里原来没有这一项
 # 不让网页把密钥原样读出来：只告诉网页「已设置」和末四位
 SECRET_PATHS = frozenset({"fish.api_key"})
 
-# 数值范围：和 main.py 里 _settings() / _fish_config() 的限制保持一致
-# （那边超出范围会被悄悄夹回去，这里提前拦下来并告诉用户）。
+# 控制台和运行时共用数值范围。
 # 格式：路径 -> (最小, 最大, 步长, 用滑块)
 _NUMBER_RULES = {
     "basic.max_chars": (0, 10000, 1, False),  # 0 = 不限制
@@ -191,6 +187,25 @@ def _display_value(item: dict, raw):
     return [str(x) for x in (default or [])]
 
 
+def runtime_values(schema, config):
+    # 仅消费当前 schema 的字段；旧版本遗留项不再参与运行。
+    sections = {}
+    for path, (group, key, item) in _items(schema).items():
+        raw = _stored(config, group, key)
+        value = _display_value(item, raw)
+        if isinstance(value, str):
+            value = value.strip() or item["default"]
+            if item.get("options") and value not in item["options"]:
+                value = item["default"]
+        elif isinstance(value, list):
+            value = tuple(x.strip() for x in value if x.strip())
+        elif path in _NUMBER_RULES:
+            lo, hi, *_ = _NUMBER_RULES[path]
+            value = min(hi, max(lo, value))
+        sections.setdefault(group, {})[key] = value
+    return sections
+
+
 def _dependencies(schema: dict, path: str, group: str, key: str) -> list:
     rules = []
     if group in ("fish", "fish_advanced") and path != "fish.backend":
@@ -316,8 +331,11 @@ def _check_extra_body(text: str, warnings: list) -> None:
         raise SettingError(f"不是有效的 JSON：{exc}") from None
     if not isinstance(parsed, dict):
         raise SettingError('必须是 JSON 对象，例如 {"latency": "balanced"}')
-    if "text" in parsed:
-        warnings.append("「额外请求参数」里的 text 会被忽略：朗读的文字只能由插件决定")
+    reserved = sorted({"text", "format", "reference_id"} & parsed.keys())
+    if reserved:
+        warnings.append(
+            f"「额外请求参数」里的 {', '.join(reserved)} 会被忽略，请使用对应设置。"
+        )
 
 
 def _coerce_string(value, path: str, item: dict, warnings: list, title: str):
@@ -470,6 +488,19 @@ def apply(schema: dict, config, values: dict) -> Result:
                 continue  # 配置文件里本来就没写，值又等于默认值
             pending[path] = (group, name, new, old)
 
+    if pending.keys() & {"basic.min_chars", "basic.max_chars"}:
+
+        def effective(key):
+            path = f"basic.{key}"
+            if path in pending:
+                return pending[path][2]
+            return _display_value(index[path][2], _stored(config, "basic", key))
+
+        upper = effective("max_chars")
+        if upper and effective("min_chars") > upper:
+            result.errors["basic.min_chars"] = (
+                "朗读字数下限不能大于上限（上限为 0 时不限）"
+            )
     if result.errors:
         result.warnings.clear()
         return result

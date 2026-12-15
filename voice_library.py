@@ -2,7 +2,7 @@
 
 纯 Python，不依赖 AstrBot，方便单独测试。这里只管：
 1. 名称、音色 ID、备注的整理和校验（音色 ID 可以直接贴音色页面地址）；
-2. 增、删、改备注、切换，名称不分大小写，也可以用列表里的序号；
+2. 按名称增、删、修改和切换，不分大小写；
 3. JSON 落盘（先写临时文件再替换）、读回（文件损坏时挪到 .bad 从空白开始）。
 """
 
@@ -52,7 +52,7 @@ def clean_name(text) -> str:
     if any(ch.isspace() for ch in name):
         raise VoiceLibraryError("名称里不能有空格")
     if name.isdigit():
-        raise VoiceLibraryError("名称不能是纯数字，否则会和列表序号混淆")
+        raise VoiceLibraryError("名称不能是纯数字")
     return name
 
 
@@ -66,7 +66,7 @@ def clean_note(text) -> str:
 class VoiceLibrary:
     def __init__(self, path: "Path | None" = None):
         self.path = path
-        self._voices: "dict[str, Voice]" = {}  # 名称 -> 音色（保持添加顺序）
+        self._voices: dict[str, Voice] = {}  # 名称 -> 音色（保持添加顺序）
         self._active = ""  # 当前使用的名称；空 = 没选
 
     # ---------- 查询 ----------
@@ -91,7 +91,7 @@ class VoiceLibrary:
         return len(self._voices)
 
     def _resolve(self, key) -> str:
-        """名称（不分大小写）或列表序号（从 1 开始） -> 库里的名称。"""
+        """按名称匹配，保留原来的大小写。"""
         key = str(key or "").strip()
         if key in self._voices:
             return key
@@ -99,8 +99,6 @@ class VoiceLibrary:
         for name in self._voices:
             if name.casefold() == low:
                 return name
-        if key.isdigit() and 1 <= int(key) <= len(self._voices):
-            return list(self._voices)[int(key) - 1]
         raise VoiceLibraryError(
             f"音色库里没有「{key}」，刷新控制台看看是不是已经被删了"
         )
@@ -128,11 +126,6 @@ class VoiceLibrary:
             voice_id, old.note if old and note is None else (note or "")
         )
         return name, old is not None
-
-    def set_note(self, key, note) -> str:
-        name = self._resolve(key)
-        self._voices[name].note = clean_note(note)
-        return name
 
     def use(self, key) -> str:
         name = self._resolve(key)

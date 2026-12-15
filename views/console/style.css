@@ -94,6 +94,7 @@ p { margin: 0; }
 .dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: var(--accent); vertical-align: middle; }
 
 main { display: grid; gap: 14px; }
+main, section[role="tabpanel"], .item-main { grid-template-columns: minmax(0, 1fr); }
 section[role="tabpanel"] { display: grid; gap: 14px; align-content: start; }
 
 /* ---------- 通用组件 ---------- */
@@ -137,7 +138,6 @@ button.link { min-height: 40px; padding: 2px 6px; border: 0; background: transpa
 button:disabled { opacity: .5; cursor: default; }
 /* 有操作在进行时先别响应；Tab 栏不受影响，随时能切换 */
 .busy main button, .busy #dock button { opacity: .55; pointer-events: none; }
-.testing [data-test] { opacity: .55; pointer-events: none; }
 
 .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .row.tight { margin-top: 0; }
@@ -172,8 +172,14 @@ button:disabled { opacity: .5; cursor: default; }
 
 /* ---------- 设置 ---------- */
 .toolbar { display: flex; gap: 8px; align-items: center; }
-.toolbar input { flex: 1; }
+.toolbar input { flex: 1; min-width: 0; }
 .toolbar button { flex: none; }
+#btn-advanced { border-radius: 12px; background: var(--accent-soft); color: var(--accent-ink); }
+#btn-advanced .group-mod { background: var(--card); }
+#advanced-groups { margin-top: 10px; }
+.group-head:disabled { opacity: 1; }
+.group-head:disabled .chev { display: none; }
+.item-control, .item-text { min-width: 0; }
 
 .group { overflow: hidden; margin-bottom: 10px; }
 .group-head {
@@ -187,11 +193,10 @@ button:disabled { opacity: .5; cursor: default; }
 .chev { width: 9px; height: 9px; flex: none; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(45deg); transition: transform .15s; margin-right: 4px; }
 .group-head[aria-expanded="true"] .chev { transform: rotate(225deg); }
 .group-body { padding: 0 14px 6px; border-top: 1px solid var(--line); }
-.group-hint { padding: 10px 0 2px; color: var(--muted); font-size: 13px; }
 .group-foot { padding: 4px 0 12px; }
 
 .item { position: relative; padding: 14px 0 14px 0; border-top: 1px solid var(--line); }
-.group-hint + .item, .group-body > .item:first-child { border-top: 0; }
+.group-body > .item:first-child { border-top: 0; }
 /* 改过还没保存的项：左边缘一条竖线（.group 的 overflow 会把它裁在卡片边缘内） */
 .item.dirty::before { content: ""; position: absolute; left: -14px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
 .item-main { display: grid; gap: 10px; }
@@ -260,6 +265,8 @@ input[type="range"] { width: 100%; min-height: 44px; margin: 0; accent-color: va
 }
 @media (max-width: 380px) {
   .row button { flex: 1 1 auto; }
+  .group-head { gap: 6px; padding-inline: 10px; }
+  .group-mod:not([hidden]) + .group-meta { display: none; }
   .slider-row { grid-template-columns: minmax(0, 1fr) 84px; }
 }
 @media (prefers-reduced-motion: reduce) {

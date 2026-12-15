@@ -1,6 +1,6 @@
 import pytest
 
-from voice_library import VoiceLibrary, VoiceLibraryError, parse_voice_id
+from ..voice_library import VoiceLibrary, VoiceLibraryError, parse_voice_id
 
 VID = "0123456789abcdef0123456789abcdef"
 
@@ -16,7 +16,11 @@ def test_add_use_remove_roundtrip(tmp_path):
     assert lib.add("小克", VID, "备注") == ("小克", False)
     assert lib.add("小克", VID) == ("小克", True)
     assert lib.get("小克")[1].note == "备注"  # 不传备注沿用原来的
-    lib.use("1")
+    with pytest.raises(VoiceLibraryError):
+        lib.use("1")
+    lib.add("小克", VID, "新备注")
+    assert lib.get("小克")[1].note == "新备注"
+    lib.use("小克")
     assert lib.active_id == VID
     lib.save()
     lib2 = VoiceLibrary(tmp_path / "v.json")

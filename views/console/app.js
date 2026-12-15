@@ -3,7 +3,7 @@
 //   - 没有 allow-modals：不能用 alert / confirm，提示和确认都在页面里自己做；
 //   - 没有 allow-same-origin：不能用 localStorage，状态只放在内存里。
 // 设置表单是按后端给的设置项定义（来自 _conf_schema.json）自动生成的，新增设置项这里不用改。
-const bridge = window.AstrBotPluginView ?? window.AstrBotPluginPage;
+const bridge = window.AstrBotPluginView;
 const $ = (id) => document.getElementById(id);
 
 const els = {
@@ -18,6 +18,8 @@ const els = {
   // 设置
   search: $("search"), toggleAll: $("btn-toggle-all"), warnings: $("warnings"), warningsList: $("warnings-list"),
   warningsClose: $("btn-warnings-close"), groups: $("groups"), noMatch: $("no-match"),
+  common: $("common"), commonCount: $("common-count"), advanced: $("advanced"), advancedCount: $("advanced-count"),
+  advancedToggle: $("btn-advanced"), advancedGroups: $("advanced-groups"), advancedMod: $("advanced-mod"),
   // 底部
   dock: $("dock"), player: $("player"), playerLabel: $("player-label"), audio: $("audio"), playerClose: $("btn-player-close"),
   savebar: $("savebar"), saveCount: $("save-count"), discard: $("btn-discard"), saveSettings: $("btn-save-settings"),
@@ -31,13 +33,20 @@ let confirming = null; // 点过一次「删除」、等待再点一次确认的
 let confirmTimer = 0;
 let toastTimer = 0;
 let busy = false; // 有保存 / 修改类请求在进行时，按钮先不响应
-let testing = false; // 试听最多等 30 秒，单独计，不挡住保存
+let testing = false;
 
-let groups = []; // 后端给的设置分组
+// 只划分展示区域，不改后端分组和路径。新增选项默认进高级设置。
+const commonPaths = new Set([
+  "basic.enabled", "basic.max_chars", "basic.trigger_probability", "basic.proactive_messages",
+  "fish.api_key", "fish.reference_id", "fish.model",
+  "fish_advanced.speed", "fish_advanced.volume", "emotion.enabled", "emotion.inject_prompt",
+  "reading.keep_text", "memory.enabled",
+]);
+let advancedOpen = false;
 const itemIndex = new Map(); // 路径 -> 设置项（value 是已保存的值）
 const controls = new Map(); // 路径 -> {set(value), focus(), refreshSecret?()}
 const rows = new Map(); // 路径 -> 这一项的 DOM
-const groupEls = new Map(); // 分组名 -> 这个分组的 DOM
+const groupEls = new Map(); // 展示分组 ID -> DOM
 let form = {}; // 路径 -> 表单里当前的值
 let secrets = {}; // 路径 -> {value, clear}：密钥项不回显，只记「这次要改成什么」
 let errors = {}; // 路径 -> 后端返回的错误原因
@@ -103,13 +112,19 @@ function setTab(name) {
   window.scrollTo({ top: 0 });
 }
 
-function goSettings(groupKey) {
+function revealSettings(paths) {
   setTab("settings");
-  if (!groupKey) return;
-  openGroups.add(groupKey);
+  for (const path of paths) {
+    const row = rows.get(path);
+    if (!row) continue;
+    openGroups.add(row.groupId);
+    if (!commonPaths.has(path)) advancedOpen = true;
+  }
   query = els.search.value = "";
   applyVisibility();
-  requestAnimationFrame(() => groupEls.get(groupKey)?.root.scrollIntoView({ block: "start" }));
+  const first = paths[0];
+  rows.get(first)?.root.scrollIntoView({ block: "center" });
+  controls.get(first)?.focus();
 }
 
 // ---------- 顶部状态 ----------
@@ -124,15 +139,15 @@ function renderStatus() {
   const viaFish = voice.backend === "fish";
   const chips = [chip(enabled ? "ok" : "warn", "插件", enabled ? "已开启" : "已关闭"), chip(viaFish ? "ok" : "", "合成", viaFish ? "Fish 直连" : "AstrBot 内置")];
   if (viaFish) chips.push(chip(voice.has_key ? "ok" : "warn", "API Key", voice.has_key ? "已设置" : "未设置"));
-  chips.push(chip("", "音色", voice.active || (voice.default_id ? "设置里的默认 ID" : "Fish 默认")));
+  if (viaFish) chips.push(chip("", "音色", voice.active || (voice.default_id ? "设置里的默认 ID" : "Fish 默认")));
   els.chips.replaceChildren(...chips);
 
   const warn = [];
-  if (!enabled) warn.push(["插件总开关已关闭，现在不会转语音，也不会处理情绪标签。", "basic", "去开启"]);
-  if (!viaFish) warn.push(["语音合成方式不是 Fish 直连，音色库和试听暂时不生效。", "fish", "去修改"]);
-  if (viaFish && !voice.has_key) warn.push(["还没有填写 Fish API Key，无法试听，也无法合成语音。", "fish", "去填写"]);
+  if (!enabled) warn.push(["插件总开关已关闭，现在不会转语音，也不会处理情绪标签。", "basic.enabled", "去开启"]);
+  if (!viaFish) warn.push(["当前使用 AstrBot 内置合成。切换到 Fish 直连并保存后，才能使用这里的音色和试听。", "fish.backend", "去修改"]);
+  if (viaFish && !voice.has_key) warn.push(["还没有填写 Fish API Key，无法试听，也无法合成语音。", "fish.api_key", "去填写"]);
   els.banners.replaceChildren(
-    ...warn.map(([text, group, label]) => el("div", { class: "banner" }, el("span", { text }), el("button", { type: "button", text: label, onclick: () => goSettings(group) }))),
+    ...warn.map(([text, path, label]) => el("div", { class: "banner" }, el("span", { text }), el("button", { type: "button", text: label, onclick: () => revealSettings([path]) }))),
   );
 }
 
@@ -143,6 +158,7 @@ function renderVoices() {
   els.makeDefault.hidden = !voice.active;
   els.testCurrent.textContent = voice.active ? `试听「${voice.active}」` : "试听当前音色";
   els.list.replaceChildren(...voices.map(renderVoice));
+  updateTests();
   if (!voices.length) {
     els.list.append(el("p", { class: "empty muted", text: "还没有保存音色。点「添加音色」，填写名称和音色 ID 就行。" }));
   }
@@ -231,6 +247,15 @@ function removeVoice(name) {
 }
 
 // ---------- 试听 ----------
+function updateTests() {
+  const unavailable = testing || voice.backend !== "fish" || form["fish.backend"] !== "fish";
+  const key = secrets["fish.api_key"];
+  for (const button of els.panelVoices.querySelectorAll("[data-test]")) button.disabled = unavailable || !voice.has_key;
+  for (const button of els.panelSettings.querySelectorAll("[data-test]")) {
+    button.disabled = unavailable || key?.clear || !(voice.has_key || key?.value.trim());
+  }
+}
+
 // target: {name} 试音色库里的音色；{id} 试还没保存的 ID；{} 试当前在用的音色
 function closePlayer() {
   els.audio.pause();
@@ -241,15 +266,16 @@ function closePlayer() {
 }
 
 async function testVoice(target) {
-  if (testing) return;
+  if (testing || voice.backend !== "fish" || form["fish.backend"] !== "fish" || !voice.has_key) return;
   testing = true;
-  document.body.classList.add("testing");
+  updateTests();
   els.playerLabel.textContent = "合成中…";
   els.audio.hidden = true;
   els.player.hidden = false;
   syncDock();
   try {
     const result = await bridge.apiPost("voices/test", { ...target, text: els.testText.value });
+    if (els.player.hidden) return;
     els.playerLabel.textContent = `试听：${result.voice} · 用时 ${result.seconds} 秒`;
     els.audio.src = `data:${result.mime};base64,${result.audio}`;
     els.audio.hidden = false;
@@ -264,7 +290,7 @@ async function testVoice(target) {
     toast(errorText(error), true);
   } finally {
     testing = false;
-    document.body.classList.remove("testing");
+    updateTests();
   }
 }
 
@@ -323,14 +349,17 @@ function onEdit(path, value) {
 // 把「已改动 / 未生效 / 出错 / 保存条」这些状态刷新到界面上（不重建表单，输入框不会丢焦点）
 function refresh() {
   const modified = {};
+  let advancedModified = 0;
   for (const item of itemIndex.values()) {
     const row = rows.get(item.path);
     if (!row) continue;
     const dirty = isDirty(item);
     const inactive = !isActive(item);
     const message = errors[item.path];
-    const group = item.path.split(".")[0];
-    if (dirty) modified[group] = (modified[group] || 0) + 1;
+    if (dirty) {
+      modified[row.groupId] = (modified[row.groupId] || 0) + 1;
+      if (!commonPaths.has(item.path)) advancedModified++;
+    }
     row.root.classList.toggle("dirty", dirty);
     row.root.classList.toggle("inactive", inactive);
     row.root.classList.toggle("has-error", Boolean(message));
@@ -345,6 +374,9 @@ function refresh() {
     parts.mod.textContent = `${modified[key] || 0} 处修改`;
     if (parts.test) parts.test.textContent = total ? "保存并试听" : "试听当前设置";
   }
+  els.advancedMod.hidden = advancedModified === 0;
+  els.advancedMod.textContent = `${advancedModified} 处修改`;
+  updateTests();
   els.savebar.hidden = total === 0;
   els.saveCount.textContent = `${total} 项设置还没保存`;
   els.tabDot.hidden = total === 0;
@@ -358,21 +390,36 @@ function matchesQuery(item) {
 }
 
 function applyVisibility() {
-  let anyVisible = false;
-  for (const group of groups) {
-    const parts = groupEls.get(group.key);
-    const hits = group.items.filter(matchesQuery);
-    const open = query ? hits.length > 0 : openGroups.has(group.key);
-    parts.root.hidden = hits.length === 0;
+  let common = 0, advanced = 0;
+  for (const [id, parts] of groupEls) {
+    let hits = 0;
+    for (const path of parts.paths) {
+      const match = matchesQuery(itemIndex.get(path));
+      rows.get(path).root.hidden = !match;
+      if (match) hits++;
+    }
+    const open = query ? hits > 0 : openGroups.has(id);
+    parts.root.hidden = hits === 0;
     parts.body.hidden = !open;
     parts.head.setAttribute("aria-expanded", String(open));
-    for (const item of group.items) rows.get(item.path).root.hidden = !matchesQuery(item);
-    anyVisible ||= hits.length > 0;
+    parts.head.disabled = Boolean(query);
+    parts.count.textContent = `${hits} 项`;
+    if (parts.advanced) advanced += hits;
+    else common += hits;
   }
-  els.noMatch.hidden = anyVisible;
+  els.common.hidden = !common;
+  els.commonCount.textContent = `${common} 项`;
+  els.advanced.hidden = !advanced;
+  els.advancedCount.textContent = `${advanced} 项`;
+  els.advancedGroups.hidden = !(query || advancedOpen);
+  els.advancedToggle.setAttribute("aria-expanded", String(!els.advancedGroups.hidden));
+  els.advancedToggle.disabled = Boolean(query);
+  els.noMatch.hidden = common + advanced > 0;
   els.toggleAll.hidden = Boolean(query);
-  els.toggleAll.textContent = groups.every((g) => openGroups.has(g.key)) ? "全部收起" : "全部展开";
+  els.toggleAll.textContent = allOpen() ? "全部收起" : "全部展开";
 }
+
+const allOpen = () => (advancedOpen || els.advanced.hidden) && [...groupEls.keys()].every((id) => openGroups.has(id));
 
 function toggleGroup(key) {
   if (openGroups.has(key)) openGroups.delete(key);
@@ -491,7 +538,7 @@ function resetItem(path) {
   refresh();
 }
 
-function buildItem(item) {
+function buildItem(item, groupId) {
   const id = `f-${item.path.replace(".", "-")}`;
   const control = makeControl(item, id);
   controls.set(item.path, control);
@@ -504,34 +551,34 @@ function buildItem(item) {
   const meta = el("div", { class: "item-meta" }, el("span", { class: "range", text: item.type === "int" || item.type === "float" ? rangeText(item) : "" }), reset);
   const text = el("div", { class: "item-text" }, el("label", { class: "item-title", for: id, text: item.title }), el("p", { class: "item-hint", text: item.hint }), needs);
   const root = el("div", { class: `item type-${item.type}${wide ? " wide" : ""}`, "data-path": item.path }, el("div", { class: "item-main" }, text, el("div", { class: "item-control" }, control.node)), meta, error);
-  rows.set(item.path, { root, reset, needs, error });
+  rows.set(item.path, { root, reset, needs, error, groupId });
   return root;
 }
 
-function buildGroup(group) {
+function buildGroup(group, advanced) {
+  const id = advanced ? `advanced:${group.key}` : group.key;
+  const count = el("span", { class: "group-meta" });
   const mod = el("span", { class: "group-mod", hidden: true });
-  const head = el("button", { type: "button", class: "group-head", "aria-expanded": "false", onclick: () => toggleGroup(group.key) },
+  const head = el("button", { type: "button", class: "group-head", "aria-expanded": "false", onclick: () => toggleGroup(id) },
     group.icon ? el("span", { class: "group-icon", "aria-hidden": "true", text: group.icon }) : null,
     el("span", { class: "group-title", text: group.title }),
-    mod,
-    el("span", { class: "group-meta", text: `${group.items.length} 项` }),
+    mod, count,
     el("span", { class: "chev", "aria-hidden": "true" }),
   );
-  const body = el("div", { class: "group-body", hidden: true }, group.hint ? el("p", { class: "group-hint", text: group.hint }) : null, ...group.items.map(buildItem));
-  const parts = { root: el("section", { class: "group" }, head, body), head, body, mod, test: null };
-  if (group.key === "fish" || group.key === "fish_advanced") {
+  const body = el("div", { class: "group-body", hidden: true }, ...group.items.map((item) => buildItem(item, id)));
+  const parts = { root: el("section", { class: "group" }, head, body), head, body, mod, count, advanced, paths: group.items.map((item) => item.path), test: null };
+  if ((!advanced && group.key === "fish") || group.key === "fish_advanced") {
     parts.test = el("button", { type: "button", "data-test": "", text: "试听当前设置", onclick: testWithSettings });
     body.append(el("div", { class: "group-foot" }, parts.test));
   }
-  groupEls.set(group.key, parts);
+  groupEls.set(id, parts);
   return parts.root;
 }
 
 // ---------- 设置：载入与保存 ----------
 function indexGroups(next) {
-  groups = next;
   itemIndex.clear();
-  for (const group of groups) for (const item of group.items) itemIndex.set(item.path, item);
+  for (const group of next) for (const item of group.items) itemIndex.set(item.path, item);
 }
 
 function loadGroups(next) {
@@ -539,7 +586,15 @@ function loadGroups(next) {
   controls.clear(); rows.clear(); groupEls.clear();
   form = {}; secrets = {}; errors = {};
   for (const item of itemIndex.values()) form[item.path] = clone(item.value);
-  els.groups.replaceChildren(...groups.map(buildGroup));
+  for (const [container, advanced] of [[els.groups, false], [els.advancedGroups, true]]) {
+    container.replaceChildren();
+    for (const group of next) {
+      const items = group.items.filter((item) => commonPaths.has(item.path) !== advanced);
+      if (!items.length) continue;
+      const title = !advanced && group.key === "fish_advanced" ? "语速与音量" : group.title;
+      container.append(buildGroup({ ...group, title, items }, advanced));
+    }
+  }
   applyVisibility();
   refresh();
 }
@@ -557,16 +612,8 @@ function adoptSaved(next) {
 
 function showErrors(map) {
   errors = { ...map };
-  const paths = Object.keys(errors).filter((path) => rows.has(path));
-  for (const path of paths) openGroups.add(path.split(".")[0]);
-  query = els.search.value = "";
-  applyVisibility();
   refresh();
-  const first = paths[0];
-  if (first) {
-    rows.get(first).root.scrollIntoView({ block: "center" });
-    controls.get(first)?.focus();
-  }
+  revealSettings(Object.keys(errors).filter((path) => rows.has(path)));
 }
 
 function showWarnings(list) {
@@ -579,7 +626,13 @@ async function saveSettings() {
   const values = collectValues();
   if (!Object.keys(values).length) return true;
   const ok = await run(async () => {
-    const result = await bridge.apiPost("settings/save", { values });
+    let result;
+    els.panelSettings.inert = true;
+    try {
+      result = await bridge.apiPost("settings/save", { values });
+    } finally {
+      els.panelSettings.inert = false;
+    }
     if (!result.saved) {
       showErrors(result.errors || {});
       toast(result.message || "有设置不合法，没有保存", true);
@@ -595,6 +648,7 @@ async function saveSettings() {
 }
 
 function discardSettings() {
+  if (busy) return;
   for (const item of itemIndex.values()) {
     form[item.path] = clone(item.value);
     controls.get(item.path)?.set(item.value);
@@ -622,12 +676,14 @@ els.testForm.addEventListener("click", () => {
 });
 els.playerClose.addEventListener("click", closePlayer);
 els.search.addEventListener("input", () => { query = els.search.value.trim().toLowerCase(); applyVisibility(); });
+els.advancedToggle.addEventListener("click", () => {
+  advancedOpen = !advancedOpen;
+  applyVisibility();
+});
 els.toggleAll.addEventListener("click", () => {
-  const all = groups.every((group) => openGroups.has(group.key));
-  for (const group of groups) {
-    if (all) openGroups.delete(group.key);
-    else openGroups.add(group.key);
-  }
+  advancedOpen = !allOpen();
+  openGroups.clear();
+  if (advancedOpen) for (const id of groupEls.keys()) openGroups.add(id);
   applyVisibility();
 });
 els.warningsClose.addEventListener("click", () => showWarnings([]));

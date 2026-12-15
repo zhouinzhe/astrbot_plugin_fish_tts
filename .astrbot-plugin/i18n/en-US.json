@@ -2,7 +2,7 @@
   "views": {
     "console": {
       "title": "Console",
-      "description": "Voice library and all settings: manage voices, preview, and edit every option (mobile friendly)"
+      "description": "Manage and preview voices, edit common settings, and expand advanced options as needed."
     }
   }
 }

@@ -1,11 +1,7 @@
-"""测试只用纯 Python 模块；main.py 依赖的 AstrBot 用一组最小桩代替，只够把文本处理逻辑跑起来。"""
+"""用最小 AstrBot 桩离线运行处理流程。"""
 
 import sys
 import types
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
 
 
 def _install_astrbot_stubs() -> None:
@@ -76,11 +72,16 @@ def _install_astrbot_stubs() -> None:
         Reply=Reply,
     )
     module("astrbot.api.event", AstrMessageEvent=object, filter=_Filter())
-    module("astrbot.api.star", Context=object, Star=object)
+
+    class Star:
+        def __init__(self, context):
+            self.context = context
+
+    module("astrbot.api.star", Context=object, Star=Star)
     module(
         "astrbot.api.web",
-        error_response=lambda *a, **k: None,
-        json_response=lambda *a, **k: None,
+        error_response=lambda message, **kw: dict(message=message, **kw),
+        json_response=lambda data: data,
         request=None,
     )
     module("astrbot.api.agents", TextPart=TextPart)

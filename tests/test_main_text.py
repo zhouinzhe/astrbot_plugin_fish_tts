@@ -1,21 +1,14 @@
-"""main.py 里的纯文本逻辑：朗读字数、整理朗读文本、要不要转语音。"""
+"""朗读字数、过滤、语音判断与默认配置。"""
 
-import main
-from fish_client import FishConfig
+from dataclasses import replace
+
+from .. import messages as main
+from ..fish_client import FishConfig
+from ..settings import build_settings
 
 
 def settings(**kw):
-    plugin = main.FishTTSPlugin.__new__(main.FishTTSPlugin)
-    plugin.config = {"emotion": {"tag_mode": kw.pop("tag_mode", "english")}}
-    plugin._pat_raw, plugin._pat_compiled, plugin._bad_patterns = (), (), set()
-    plugin._extra_raw, plugin._extra_val, plugin._warned = None, {}, set()
-
-    class _Voices:
-        active_id = ""
-
-    plugin.voices = _Voices()
-    cfg = plugin._settings()
-    return main.replace(cfg, **kw) if kw else cfg
+    return replace(build_settings({}), **kw)
 
 
 def test_speech_len():
@@ -41,12 +34,12 @@ def test_decide_long_english_counts_words():
             text="This sentence has quite a few letters but only twelve words in it ok"
         )
     ]
-    assert main.FishTTSPlugin._decide(chain, cfg) is not None
+    assert main.decide(chain, cfg) is not None
     chain = [main.Comp.Plain(text="字" * 21)]
-    assert main.FishTTSPlugin._decide(chain, cfg) is None
+    assert main.decide(chain, cfg) is None
 
 
 def test_defaults():
     cfg = settings()
-    assert isinstance(cfg.fish, FishConfig) and cfg.fish.cache is True
+    assert isinstance(cfg.fish, FishConfig)
     assert cfg.emotion.mode == "english"

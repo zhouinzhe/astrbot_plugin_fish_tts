@@ -12,16 +12,59 @@ import re
 from dataclasses import dataclass
 
 # ---------- Fish Audio 文档里列出的标签（小写） ----------
-_BASIC = (
-    "happy sad angry excited calm nervous confident surprised satisfied delighted "
-    "scared worried upset frustrated depressed empathetic embarrassed disgusted moved "
-    "proud relaxed grateful curious sarcastic"
-).split()
-_ADVANCED = (
-    "disdainful unhappy anxious hysterical indifferent uncertain doubtful confused "
-    "disappointed regretful guilty ashamed jealous envious hopeful optimistic pessimistic "
-    "nostalgic lonely bored contemptuous sympathetic compassionate determined resigned"
-).split()
+_BASIC = [
+    "happy",
+    "sad",
+    "angry",
+    "excited",
+    "calm",
+    "nervous",
+    "confident",
+    "surprised",
+    "satisfied",
+    "delighted",
+    "scared",
+    "worried",
+    "upset",
+    "frustrated",
+    "depressed",
+    "empathetic",
+    "embarrassed",
+    "disgusted",
+    "moved",
+    "proud",
+    "relaxed",
+    "grateful",
+    "curious",
+    "sarcastic",
+]
+_ADVANCED = [
+    "disdainful",
+    "unhappy",
+    "anxious",
+    "hysterical",
+    "indifferent",
+    "uncertain",
+    "doubtful",
+    "confused",
+    "disappointed",
+    "regretful",
+    "guilty",
+    "ashamed",
+    "jealous",
+    "envious",
+    "hopeful",
+    "optimistic",
+    "pessimistic",
+    "nostalgic",
+    "lonely",
+    "bored",
+    "contemptuous",
+    "sympathetic",
+    "compassionate",
+    "determined",
+    "resigned",
+]
 _TONES = (
     "in a hurry tone",
     "shouting",
@@ -111,7 +154,7 @@ def is_tag(inner: str, rules: EmotionRules) -> bool:
     if not text or not _HAS_LETTER.search(text):
         return False
     low = text.lower()
-    if low.startswith(("cq:", "at:")) or "://" in low or low.startswith("www."):
+    if low.startswith(("cq:", "at:", "www.")) or "://" in low:
         return False
     if len(text) < 2 or (text.isupper() and " " not in text):
         return False  # [A]、[我]、[TODO]、[NEW]：选项编号和缩写，不是语气

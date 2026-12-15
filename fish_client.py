@@ -3,16 +3,16 @@
 用 aiohttp（AstrBot 自带）异步请求：超时或取消时请求会真正中断，不会像线程里的 urllib 那样在后台继续跑。
 不依赖 AstrBot 本体，方便单独测试。api_base 可以换成任意兼容的接口地址（需原样转发请求头，含 model）。
 
-带「语音缓存」：同样的文字 + 同样的音色和参数直接复用上次的音频，不重复扣 Fish 的字数。
+每次合成都生成独立的临时音频，供平台发送或网页试听。
 """
 
 import asyncio
 import contextlib
-import hashlib
+import contextvars
 import json
+import tempfile
 import time
-import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import aiohttp
@@ -23,12 +23,9 @@ DEFAULT_USER_AGENT = (
 )
 _FORMATS = ("mp3", "wav", "opus")
 _LATENCIES = ("normal", "balanced", "low")
-_FILE_PREFIX = "fish_tts_"  # 一次性语音：fish_tts_<时间>_<随机>.<格式>
-_CACHE_PREFIX = "fish_tts_c_"  # 缓存语音：fish_tts_c_<哈希>.<格式>
-_KEEP_SECONDS = 3600  # 一次性语音保留多久；发出去之后就没用了
-_CACHE_KEEP_SECONDS = 7 * 86400  # 缓存语音多久没被用到就删
-_CACHE_MAX_FILES = 500  # 缓存最多留多少条，超出删最久没用的
-_CLEAN_EVERY = 600  # 最多每 10 分钟清理一次
+_FILE_PREFIX = "fish_tts_"
+_KEEP_SECONDS = 3600  # 未能确认发送完成时，给平台留足读取时间
+_CLEAN_EVERY = 600  # 每隔一段时间顺便清理上次运行遗留的文件
 _BODY_PREVIEW = 300
 _MAX_WAIT = 120.0  # 配置为“不限时”时的兜底等待上限（秒）
 
@@ -45,20 +42,19 @@ class FishError(Exception):
 @dataclass(frozen=True)
 class FishConfig:
     api_key: str
-    api_base: str = DEFAULT_BASE
-    reference_id: str = ""
-    model: str = "s2.1-pro"
-    format: str = "mp3"
-    temperature: float = 0.0  # 0 = 不传，用 Fish 的默认值
-    top_p: float = 0.0  # 0 = 不传
-    speed: float = 1.0  # 1.0 = 不传
-    volume: float = 0.0  # 0 = 不传（单位 dB）
-    latency: str = "normal"  # normal 不传
-    normalize: bool = True  # True 不传
-    extra_body: dict = field(default_factory=dict)  # 原样并入请求体（不能覆盖 text）
-    retries: int = 1  # 网络错误 / 5xx 时额外重试几次
-    timeout: float = 30.0  # 总预算（秒），0 = 不限时
-    cache: bool = True  # 相同请求复用上次的音频
+    api_base: str
+    reference_id: str
+    model: str
+    format: str
+    temperature: float
+    top_p: float
+    speed: float
+    volume: float
+    latency: str
+    normalize: bool
+    extra_body: dict
+    retries: int
+    timeout: float
 
 
 def endpoint(api_base: str) -> str:
@@ -93,10 +89,7 @@ def build_payload(text: str, cfg: FishConfig) -> dict:
     if not cfg.normalize:
         payload["normalize"] = False
     for key, value in (cfg.extra_body or {}).items():
-        if key not in (
-            "text",
-            "format",
-        ):  # 正文只能由插件决定；格式决定文件后缀，也不让覆盖
+        if key not in ("text", "format", "reference_id"):
             payload[key] = value
     return payload
 
@@ -112,14 +105,15 @@ def build_headers(cfg: FishConfig, user_agent: str = DEFAULT_USER_AGENT) -> dict
     return headers
 
 
-def cache_key(payload: dict, cfg: FishConfig) -> str:
-    """缓存键：请求体 + 模型 + 接口地址。API Key 不参与（换 Key 不影响声音）。"""
-    blob = json.dumps(
-        {"p": payload, "m": cfg.model, "u": endpoint(cfg.api_base)},
-        ensure_ascii=False,
-        sort_keys=True,
-    )
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:32]
+def _remove_file(path: Path) -> None:
+    with contextlib.suppress(OSError):
+        path.unlink(missing_ok=True)
+
+
+def _discard_write(future: asyncio.Future) -> None:
+    # 请求取消不会中断后台文件写入；等文件关闭后再删除。
+    if not future.cancelled() and future.exception() is None:
+        _remove_file(future.result())
 
 
 def _preview(data: bytes) -> str:
@@ -136,7 +130,7 @@ class FishTTS:
         self.out_dir = out_dir
         self.user_agent = user_agent
         self._last_clean = 0.0
-        self._session: "aiohttp.ClientSession | None" = None
+        self._session: aiohttp.ClientSession | None = None
 
     # ---------- 连接 ----------
     def _get_session(self) -> aiohttp.ClientSession:
@@ -151,40 +145,30 @@ class FishTTS:
         self._session = None
 
     # ---------- 合成 ----------
-    async def synthesize(
-        self, text: str, cfg: FishConfig, *, use_cache: "bool | None" = None
-    ) -> Path:
-        """合成语音，返回音频文件路径。失败抛 FishError。
-
-        use_cache 不传时按 cfg.cache；缓存命中时返回的是缓存文件，调用方不要删除它。
-        """
+    async def synthesize(self, text: str, cfg: FishConfig) -> Path:
+        """每次重新合成，返回独立的临时文件；调用方确认用完后可立即删除。"""
         if not cfg.api_key:
             raise FishError("没有配置 Fish API Key")
         if self.out_dir is None:
             raise FishError("无法确定语音文件的保存目录")
 
         payload = build_payload(text, cfg)
-        fmt = payload["format"]
-        cached = cfg.cache if use_cache is None else use_cache
-        cache_path = (
-            self.out_dir / f"{_CACHE_PREFIX}{cache_key(payload, cfg)}.{fmt}"
-            if cached
-            else None
-        )
-        if cache_path is not None and await asyncio.to_thread(self._touch, cache_path):
-            return cache_path
-
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         data = await self._request(
             endpoint(cfg.api_base), build_headers(cfg, self.user_agent), body, cfg
         )
 
-        path = (
-            cache_path
-            or self.out_dir
-            / f"{_FILE_PREFIX}{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.{fmt}"
+        loop = asyncio.get_running_loop()
+        writing = loop.run_in_executor(None, self._save, payload["format"], data)
+        try:
+            path = await asyncio.shield(writing)
+        except asyncio.CancelledError:
+            writing.add_done_callback(_discard_write)
+            raise
+        # 不让延迟清理的定时器保留网页请求或消息上下文。
+        loop.call_later(
+            _KEEP_SECONDS, _remove_file, path, context=contextvars.Context()
         )
-        await asyncio.to_thread(self._save, path, data)
         return path
 
     async def _request(
@@ -193,10 +177,10 @@ class FishTTS:
         # timeout = 0 表示“不限时”，但连接不能真的无限等下去，这里兜底 120 秒
         deadline = time.monotonic() + (cfg.timeout if cfg.timeout > 0 else _MAX_WAIT)
         attempts = 1 + max(0, cfg.retries)
-        last: "FishError | None" = None
+        last: FishError | None = None
         for attempt in range(attempts):
             remaining = deadline - time.monotonic()
-            if remaining <= 0.5:
+            if remaining <= 0:
                 break
             try:
                 return await self._once(url, headers, body, remaining)
@@ -204,11 +188,13 @@ class FishTTS:
                 if not exc.retryable:
                     raise
                 last = exc
-            except asyncio.TimeoutError:
-                last = FishError(f"请求超时（{remaining:.0f} 秒）", retryable=True)
+            except TimeoutError:
+                last = FishError(f"请求超时（{remaining:.2g} 秒）", retryable=True)
             except aiohttp.ClientError as exc:
                 last = FishError(f"网络错误：{exc}", retryable=True)
             if attempt + 1 < attempts:
+                if deadline - time.monotonic() <= 0.5:
+                    break  # 剩余预算连重试间隔都不够，直接返回本次错误
                 await asyncio.sleep(0.5)
         raise last or FishError("请求超时或没有可用的重试时间")
 
@@ -240,43 +226,33 @@ class FishTTS:
         return data
 
     # ---------- 文件 ----------
-    @staticmethod
-    def _touch(path: Path) -> bool:
-        """缓存文件存在且非空就刷新它的修改时间（清理按“多久没用到”算），返回是否命中。"""
-        try:
-            if path.stat().st_size <= 0:
-                return False
-            path.touch()
-            return True
-        except OSError:
-            return False
-
-    def _save(self, path: Path, data: bytes) -> None:
+    def _save(self, fmt: str, data: bytes) -> Path:
         self.out_dir.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".part")
-        tmp.write_bytes(data)
-        tmp.replace(path)  # 先写临时文件：并发命中缓存时不会读到写了一半的音频
         self._cleanup()
+        path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=self.out_dir, prefix=_FILE_PREFIX, suffix=f".{fmt}", delete=False
+            ) as audio:
+                path = Path(audio.name)
+                audio.write(data)
+        except BaseException:
+            if path is not None:
+                _remove_file(path)
+            raise
+        return path
 
     def _cleanup(self) -> None:
-        """顺手清掉过期的语音：一次性语音 1 小时，缓存 7 天没用到，缓存总数超限时删最久没用的。"""
+        """补清理进程退出时尚未到期的临时音频。"""
         now = time.time()
         if now - self._last_clean < _CLEAN_EVERY:
             return
         self._last_clean = now
-        cached: list = []
         with contextlib.suppress(OSError):
             for item in self.out_dir.glob(f"{_FILE_PREFIX}*"):
                 with contextlib.suppress(OSError):
-                    mtime = item.stat().st_mtime
-                    is_cache = item.name.startswith(_CACHE_PREFIX)
-                    keep = _CACHE_KEEP_SECONDS if is_cache else _KEEP_SECONDS
-                    if now - mtime > keep:
-                        item.unlink()
-                    elif is_cache:
-                        cached.append((mtime, item))
-        if len(cached) > _CACHE_MAX_FILES:
-            cached.sort(key=lambda pair: pair[0])
-            for _, item in cached[: len(cached) - _CACHE_MAX_FILES]:
-                with contextlib.suppress(OSError):
-                    item.unlink()
+                    if (
+                        item.suffix[1:] in _FORMATS
+                        and now - item.stat().st_mtime >= _KEEP_SECONDS
+                    ):
+                        _remove_file(item)
