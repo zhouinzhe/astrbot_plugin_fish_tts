@@ -27,6 +27,22 @@ def test_prepare_strips_links_and_tags():
     assert urls == ["https://a.com/x"] and not has_code and not has_at
 
 
+def test_prepare_and_decide_with_scoped_tags():
+    cfg = settings(max_chars=5)
+    chain = [main.Comp.Plain(text="> [happy] <Whisper>你好</Whisper> <slow>世界</slow>")]
+    plan = main.decide(chain, cfg)
+    assert plan is not None
+    assert plan.spoken == "[happy] <whisper>你好</whisper> <slow>世界</slow>"
+    assert plan.plain == "你好 世界"
+    assert main._speech_len(plan.plain) == 4
+
+
+def test_decide_only_scoped_tags_returns_none():
+    cfg = settings()
+    chain = [main.Comp.Plain(text="<whisper></whisper>")]
+    assert main.decide(chain, cfg) is None
+
+
 def test_decide_long_english_counts_words():
     cfg = settings(max_chars=20)
     chain = [

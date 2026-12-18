@@ -61,6 +61,8 @@ _EXTRA_DEPENDS = {
 _PLACEHOLDERS = {
     "fish.api_key": "粘贴 Fish 的 API Key",
     "fish.reference_id": "音色 ID，或直接粘贴 Fish 音色页面地址；留空用 Fish 默认音色",
+    "fish_advanced.language": "例如 zh-CN、zh-TW、ja、en；留空自动识别",
+    "fish_advanced.pronunciation_dictionary": '{"id": "..."} 或 [{"type": "alias", "grapheme": "...", "alias": "..."}]',
     "fish_advanced.extra_body": '{"key": "value"}',
     "basic.skip_platforms": "每行一个，例如：\nwebchat\ntelegram",
     "emotion.extra_tags": "每行一个标签名，不带方括号，例如：\nsoftly laughing",
@@ -71,10 +73,17 @@ _MONO_PATHS = frozenset(
     {
         "fish.api_base",
         "fish.reference_id",
+        "fish_advanced.language",
+        "fish_advanced.pronunciation_dictionary",
         "fish_advanced.extra_body",
         "reading.custom_filter_patterns",
     }
 )
+
+# 旧版配置值迁移：避免免费额度用户升级到 v4.1.0 后被静默切到付费 s3-pro
+_LEGACY_MODEL_MAP = {
+    "s2.1-pro-free": "s3-pro-free",
+}
 
 # 文本长度上限，防止误操作塞进超大内容
 _MAX_STRING = 500
@@ -90,6 +99,7 @@ _KEY_PATTERN = re.compile(
     r"[\x21-\x7e]{8,256}"
 )  # 可见 ASCII，无空白：密钥会放进 HTTP 请求头
 _URL_PATTERN = re.compile(r"https?://[^\s/$.?#][^\s]*", re.IGNORECASE)
+_LANGUAGE_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,35}$")
 _REGEX_SAMPLE = "你好，今天天气不错 hello 123"
 
 
@@ -165,6 +175,12 @@ def _stored(config, group: str, key: str):
     return MISSING
 
 
+def _normalize_legacy_value(path: str, value):
+    if path == "fish.model" and isinstance(value, str):
+        return _LEGACY_MODEL_MAP.get(value.strip(), value)
+    return value
+
+
 def _display_value(item: dict, raw):
     """把配置里存的值整理成网页能直接用的值；存的是错类型（比如手改过配置文件）就退回默认值。"""
     kind, default = item["type"], item.get("default")
@@ -195,6 +211,13 @@ def runtime_values(schema, config):
         value = _display_value(item, raw)
         if isinstance(value, str):
             value = value.strip() or item["default"]
+            value = _normalize_legacy_value(path, value)
+            if (
+                path == "fish_advanced.language"
+                and value
+                and not _LANGUAGE_PATTERN.fullmatch(value)
+            ):
+                value = ""
             if item.get("options") and value not in item["options"]:
                 value = item["default"]
         elif isinstance(value, list):
@@ -246,7 +269,7 @@ def _describe_item(schema: dict, config, gkey: str, key: str, item: dict) -> dic
         "title": _split_title(item.get("description"), key)[1],
         "hint": str(item.get("hint") or ""),
         "default": _display_value(item, MISSING),
-        "value": _display_value(item, raw),
+        "value": _normalize_legacy_value(path, _display_value(item, raw)),
     }
     if kind in ("int", "float"):
         lo, hi, step, slider = _NUMBER_RULES.get(path, _FALLBACK_RANGE)
@@ -338,6 +361,17 @@ def _check_extra_body(text: str, warnings: list) -> None:
         )
 
 
+def _check_pronunciation_dictionary(text: str) -> None:
+    try:
+        parsed = json.loads(text)
+    except ValueError as exc:
+        raise SettingError(f"不是有效的 JSON：{exc}") from None
+    if not isinstance(parsed, (dict, list)):
+        raise SettingError(
+            '必须是 JSON 对象或数组，例如 {"id": "..."} 或 [{"type": "alias", ...}]'
+        )
+
+
 def _coerce_string(value, path: str, item: dict, warnings: list, title: str):
     if not isinstance(value, str):
         raise SettingError("需要文字")
@@ -365,6 +399,13 @@ def _coerce_string(value, path: str, item: dict, warnings: list, title: str):
             return parse_voice_id(text)
         except VoiceLibraryError as exc:
             raise SettingError(str(exc)) from None
+    elif path == "fish_advanced.language":
+        if not _LANGUAGE_PATTERN.fullmatch(text):
+            raise SettingError(
+                "语言标签应为 1~35 位 BCP-47 格式（如 zh-CN、ja、en），仅允许字母、数字、- 和 _"
+            )
+    elif path == "fish_advanced.pronunciation_dictionary":
+        _check_pronunciation_dictionary(text)
     elif path == "fish_advanced.extra_body":
         _check_extra_body(text, warnings)
     elif path == "memory.quote_note" and "{text}" not in text:

@@ -19,7 +19,8 @@ _URL = re.compile(
     re.IGNORECASE,
 )
 _URL_HEAD = re.compile(r"^(?:https?://|ftp://|www\.)", re.IGNORECASE)
-_MD_MARK = re.compile(r"[*`~#>]+")
+_MD_QUOTE = re.compile(r"(?m)^\s*(?:>\s?)+")
+_MD_MARK = re.compile(r"[*`~#]+")
 _EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d]+")
 _SPACES = re.compile(r"\s+")
 _SPEAKABLE = re.compile(r"\w")  # 至少有一个字母/数字/汉字，否则没东西可读
@@ -106,6 +107,7 @@ def _prepare(raw: str, cfg: Settings) -> tuple:
         text = _AT_TEXT.sub("", text)
 
     if cfg.cleanup_markdown:
+        text = _MD_QUOTE.sub("", text)
         text = _MD_MARK.sub("", text)
     if cfg.strip_emoji:
         text = _EMOJI.sub("", text)

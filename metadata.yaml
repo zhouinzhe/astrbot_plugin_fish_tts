@@ -1,8 +1,8 @@
 name: astrbot_plugin_fish_tts
 display_name: Fish TTS优化
-short_desc: Fish Audio 短句转语音、长文发文字。支持 S2 情绪标签、多音色试听、主动消息和语音记忆。
+short_desc: Fish Audio 短句转语音、长文发文字。支持 S3 Pro / S2 情绪标签、多音色试听、主动消息和语音记忆。
 desc: 直连 Fish Audio 或使用 AstrBot TTS，按朗读字数选择语音或文字。支持链接保留、同轮语音去重、定时消息与引用记忆。控制台可管理音色、试听，常用与高级设置分开展示。
-version: "4.0.0"
+version: "4.1.0"
 astrbot_version: ">=4.30.0"
 author: zhouinzhe
 repo: https://github.com/zhouinzhe/astrbot_plugin_fish_tts

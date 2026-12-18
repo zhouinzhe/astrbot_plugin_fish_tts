@@ -69,6 +69,24 @@ def build_settings(config, active_id: str = "") -> Settings:
         logger.warning(f"[fish_tts] 已忽略无效的额外请求参数: {exc}")
         body = {}
     a["extra_body"] = body
+    raw_dict = a.get("pronunciation_dictionary")
+    if isinstance(raw_dict, str):
+        raw_dict = raw_dict.strip()
+    if not raw_dict:
+        pdict = None
+    elif isinstance(raw_dict, (dict, list)):
+        pdict = raw_dict
+    else:
+        try:
+            parsed = json.loads(raw_dict)
+            if not isinstance(parsed, (dict, list)):
+                raise TypeError("必须是 JSON 对象或数组")
+            pdict = parsed or None
+        except (TypeError, ValueError) as exc:
+            logger.warning(f"[fish_tts] 已忽略无效的发音词典配置: {exc}")
+            pdict = None
+    a["pronunciation_dictionary"] = pdict
+    a["language"] = (a.get("language") or "").strip()
     backend = f.pop("backend")
     f["reference_id"] = active_id or f["reference_id"]
     patterns = []

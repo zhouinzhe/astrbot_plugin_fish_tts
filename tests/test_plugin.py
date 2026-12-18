@@ -78,7 +78,7 @@ def plugin(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_entry_and_distinct_turns(plugin):
     assert plugin.context.register_web_api.call_count == 8
-    assert plugin.speech.client.user_agent.endswith("/4.0.0")
+    assert plugin.speech.client.user_agent.endswith("/4.1.0")
     previous = plugin.cfg
     for _ in range(2):
         e = Event("[happy] 你好 https://a.com")

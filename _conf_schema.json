@@ -57,7 +57,7 @@
   "fish": {
     "description": "🐟 Fish 语音合成",
     "type": "object",
-    "hint": "必填：API Key。情绪标签需要 S2 系列模型。",
+    "hint": "必填：API Key。情绪与表现力标签需要 S3 / S2 系列模型。",
     "items": {
       "backend": {
         "description": "语音合成方式",
@@ -95,18 +95,22 @@
       "model": {
         "description": "模型",
         "type": "string",
-        "default": "s2.1-pro",
+        "default": "s3-pro",
         "options": [
+          "s3-pro",
+          "s3-pro-free",
+          "drama-3",
           "s2.1-pro",
-          "s2-pro",
-          "s2.1-pro-free"
+          "s2-pro"
         ],
         "labels": [
-          "s2.1-pro（推荐）",
-          "s2-pro",
-          "s2.1-pro-free（免费额度）"
+          "s3-pro（推荐）",
+          "s3-pro-free（免费额度）",
+          "drama-3（高表现力）",
+          "s2.1-pro（旧版）",
+          "s2-pro（旧版）"
         ],
-        "hint": "情绪标签 [happy] 这类方括号写法需要 S2 系列模型。s2.1-pro 为推荐；免费开发者额度用 s2.1-pro-free。不要选 s1（它用圆括号写法，已计划下线）。"
+        "hint": "s3-pro 为默认推荐旗舰模型，支持方括号情绪标签与 S3 Pro 尖括号作用域标签；免费开发者额度请选 s3-pro-free（替代旧版 s2.1-pro-free，Fish Audio 不会自动路由）；drama-3 表现力更强（计费更高）；s2.1-pro / s2-pro 为旧版 S2 模型；s1 已弃用。"
       },
       "format": {
         "description": "音频格式",
@@ -147,35 +151,59 @@
         "description": "temperature（0 = 不传）",
         "type": "float",
         "default": 0.0,
-        "hint": "越高语气越多变，越低越稳定。0 表示不传，用 Fish 的默认值（0.7）。范围 0~1。"
+        "hint": "仅对旧版 S2 模型（s2-pro / s2.1-pro）生效：越高语气越多变，越低越稳定，0 表示不传（默认 0.7），范围 0~1。在 s3-pro / s3-pro-free 上采样参数由服务端托管，此项不生效。"
       },
       "top_p": {
         "description": "top_p（0 = 不传）",
         "type": "float",
         "default": 0.0,
-        "hint": "0 表示不传，用 Fish 的默认值（0.7）。范围 0~1。"
+        "hint": "仅对旧版 S2 模型（s2-pro / s2.1-pro）生效：0 表示不传（默认 0.7），范围 0~1。在 s3-pro / s3-pro-free 上采样参数由服务端托管，此项不生效。"
       },
       "latency": {
         "description": "延迟 / 质量取舍",
         "type": "string",
-        "default": "normal",
+        "default": "balanced",
         "options": [
-          "normal",
           "balanced",
-          "low"
+          "low",
+          "normal"
         ],
         "labels": [
-          "normal（质量优先）",
-          "balanced（均衡）",
-          "low（延迟最低）"
+          "平衡（默认）",
+          "低延迟（s3-pro-free 自动回落平衡）",
+          "常规（最高音质）"
         ],
-        "hint": "normal：质量最好；balanced：延迟更低；low：延迟最低。"
+        "hint": "S3 Pro 默认为 balanced（平衡）；low 为低延迟，但在 s3-pro-free 上会自动回落为 balanced；normal 为常规模式，音质最高、延迟稍高。"
+      },
+      "language": {
+        "description": "指定语言（BCP-47）",
+        "type": "string",
+        "default": "",
+        "hint": "可选 BCP-47 语言标签，例如 zh-CN、zh-TW、ja、en；留空则由 Fish 自动识别。纯汉字日语文本建议设为 ja，避免被误判为中文。"
       },
       "normalize": {
         "description": "文本规范化",
         "type": "bool",
         "default": true,
         "hint": "让 Fish 处理中英文里的数字等写法，一般保持开启。"
+      },
+      "normalize_loudness": {
+        "description": "响度标准化",
+        "type": "bool",
+        "default": true,
+        "hint": "对应 prosody.normalize_loudness，S3 Pro 默认开启。如需保留原始响度或完全通过「音量调整」手动控制，可关闭。"
+      },
+      "quality_guard": {
+        "description": "质量保护（quality-guard）",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后向 Fish Audio 传递 features: [\"quality-guard\"] 质量保护标志。"
+      },
+      "pronunciation_dictionary": {
+        "description": "发音词典（JSON）",
+        "type": "text",
+        "default": "",
+        "hint": "可选 JSON 对象或数组，对应 pronunciation_dictionary 参数。可填服务端词典引用（如 {\"id\": \"...\"} 或 [{\"id\": \"...\"}]）或内联规则数组（如 [{\"type\": \"alias\", \"grapheme\": \"...\", \"alias\": \"...\"}]）。"
       },
       "retries": {
         "description": "失败重试次数",
@@ -194,13 +222,13 @@
   "emotion": {
     "description": "🎭 情绪标签",
     "type": "object",
-    "hint": "识别 [happy]、[whispering] 这类 Fish S2 情绪标签：转语音时保留，发文字时去掉。",
+    "hint": "识别 [happy]、[whispering] 等方括号标签与 <whisper>...</whisper> 等 S3 Pro 尖括号作用域标签：转语音时保留，发文字时去掉。",
     "items": {
       "enabled": {
         "description": "识别情绪标签",
         "type": "bool",
         "default": true,
-        "hint": "识别回复里的 [happy]、[whispering]、[laughing] 这类方括号：转语音时保留给 Fish，不计入长度，发文字时去掉。关闭后方括号原样处理（和 v2.x 一样）。"
+        "hint": "识别回复里的 [happy]、[whispering]、[laughing] 等方括号标签，以及 S3 Pro 的 <whisper>、<emphasis>、<soft>、<fast>、<slow>、<stress>、<forceful> 成对作用域标签：转语音时保留给 Fish，不计入长度，发文字时去掉。关闭后标签原样处理（和 v2.x 一样）。"
       },
       "inject_prompt": {
         "description": "自动给大模型加标签使用说明",
@@ -212,7 +240,7 @@
         "description": "发文字时去掉标签",
         "type": "bool",
         "default": true,
-        "hint": "回复太长、含 @、合成失败等原因没转成语音时，把 [happy] 这类标签从文字里去掉。代码块和行内代码里的方括号不会动。"
+        "hint": "回复太长、含 @、合成失败等原因没转成语音时，把 [happy] 和 <whisper>...</whisper> 这类情绪/表现力标签从文字里去掉（成对尖括号标签会保留里面的正文）。代码块和行内代码里的内容不会动。"
       },
       "max_tags": {
         "description": "一条语音最多保留几个标签",
@@ -234,7 +262,7 @@
           "any：任何语言的方括号",
           "whitelist：仅已知标签"
         ],
-        "hint": "english：只认英文写的方括号（[happy]、[speaking softly]），[注意]、[重点] 这类中文方括号当普通文字保留，配合默认提示词（要求大模型只用英文标签）最稳；any：任何语言都算（Fish S2 也认 [低声说] 这类中文描述），但中文方括号会被当成语气指令、发文字时被删掉；whitelist：只认 Fish 文档里的标签，再加上「额外标签」。三种模式都不会把 [A]、[TODO]、[1]、[CQ:…]、arr[i] 当成标签。"
+        "hint": "english：只认英文写的方括号（[happy]、[speaking softly]），[注意]、[重点] 这类中文方括号当普通文字保留，配合默认提示词（要求大模型只用英文标签）最稳；any：任何语言都算（Fish S3 / S2 也认 [低声说] 这类中文描述），但中文方括号会被当成语气指令、发文字时被删掉；whitelist：只认 Fish 文档里的标签，再加上「额外标签」。三种模式都不会把 [A]、[TODO]、[1]、[CQ:…]、arr[i] 当成标签。"
       },
       "extra_tags": {
         "description": "额外标签（白名单模式用）",
@@ -245,7 +273,7 @@
       "prompt": {
         "description": "标签使用说明",
         "type": "text",
-        "default": "【语音情绪标签】你的回复可能会被转成语音。想表达语气时，可以在句子开头加一个方括号情绪标签，例如：[happy] [sad] [angry] [excited] [surprised] [nervous] [calm] [curious] [sarcastic] [whispering] [soft tone] [laughing] [sighing]。\n规则：标签只用英文，放在句首，每句最多 1~2 个；[laughing]、[sighing] 这类声音标签后面要跟上对应的拟声词（如“[laughing] 哈哈”）；语气平淡的句子不加标签，不要每句话都加；不要解释标签，也不要把标签当成对话内容。",
+        "default": "【语音情绪标签】你的回复可能会被转成语音。想表达语气时，可以在句子开头加方括号情绪标签，例如：[happy] [sad] [angry] [excited] [surprised] [nervous] [calm] [curious] [sarcastic] [whispering] [soft tone] [laughing] [sighing]；需要精确控制某段话的语调或语速时，也可以用 S3 Pro 成对作用域标签包裹对应片段：<whisper>耳语</whisper>、<emphasis>强调</emphasis>、<soft>轻声</soft>、<fast>加快</fast>、<slow>放慢</slow>、<stress>重读</stress>、<forceful>有力</forceful>。\n规则：标签只用英文，方括号标签放在句首，每句最多 1~2 个，成对尖括号标签必须闭合且仅包裹需要修饰的短语；[laughing]、[sighing] 这类声音标签后面要跟上对应的拟声词（如“[laughing] 哈哈”）；语气平淡的句子不加标签，不要每句话都加；不要解释标签，也不要把标签当成对话内容。",
         "hint": "仅开启「自动给大模型加标签使用说明」时使用。可以按人设改写，比如只保留你的角色会用到的标签。"
       }
     }

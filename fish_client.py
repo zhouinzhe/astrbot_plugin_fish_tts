@@ -55,6 +55,10 @@ class FishConfig:
     extra_body: dict
     retries: int
     timeout: float
+    language: str = ""
+    normalize_loudness: bool = True
+    quality_guard: bool = False
+    pronunciation_dictionary: "dict | list | None" = None
 
 
 def endpoint(api_base: str) -> str:
@@ -82,12 +86,24 @@ def build_payload(text: str, cfg: FishConfig) -> dict:
         prosody["speed"] = max(0.5, min(2.0, cfg.speed))
     if abs(cfg.volume) > 1e-6:
         prosody["volume"] = cfg.volume
+    if not cfg.normalize_loudness:
+        prosody["normalize_loudness"] = False
     if prosody:
         payload["prosody"] = prosody
-    if cfg.latency in _LATENCIES and cfg.latency != "normal":
+    if cfg.latency in _LATENCIES and cfg.latency != "balanced":
         payload["latency"] = cfg.latency
     if not cfg.normalize:
         payload["normalize"] = False
+    lang = (cfg.language or "").strip()
+    if lang:
+        payload["language"] = lang
+    if cfg.quality_guard:
+        payload["features"] = ["quality-guard"]
+    if (
+        isinstance(cfg.pronunciation_dictionary, (dict, list))
+        and cfg.pronunciation_dictionary
+    ):
+        payload["pronunciation_dictionary"] = cfg.pronunciation_dictionary
     for key, value in (cfg.extra_body or {}).items():
         if key not in ("text", "format", "reference_id"):
             payload[key] = value
