@@ -49,8 +49,12 @@ _FALLBACK_RANGE = (
 
 # 某一项只有在另一项取特定值时才生效：网页里据此把它淡化显示（仍然可以改）
 _EXTRA_DEPENDS = {
+    "fish_advanced.temperature": [("fish.model", ("s2.1-pro", "s2-pro"))],
+    "fish_advanced.top_p": [("fish.model", ("s2.1-pro", "s2-pro"))],
     "emotion.extra_tags": [("emotion.tag_mode", ("whitelist",))],
     "emotion.prompt": [("emotion.inject_prompt", (True,))],
+    "reading.url_action": [("reading.filter_url", (True,))],
+    "reading.strip_at_text": [("reading.skip_if_at", (False,))],
     "memory.recent_keywords": [("memory.recent_mode", ("keywords",))],
     "memory.recent_minutes": [("memory.recent_mode", ("keywords", "always"))],
     "memory.recent_note": [("memory.recent_mode", ("keywords", "always"))],
@@ -80,9 +84,10 @@ _MONO_PATHS = frozenset(
     }
 )
 
-# 旧版配置值迁移：避免免费额度用户升级到 v4.1.0 后被静默切到付费 s3-pro
+# 旧版配置值迁移：避免免费额度用户升级到 v4.1+ 后被静默切到付费 s3-pro，并防止弃用的 s1 在下拉框显示空白
 _LEGACY_MODEL_MAP = {
     "s2.1-pro-free": "s3-pro-free",
+    "s1": "s3-pro",
 }
 
 # 文本长度上限，防止误操作塞进超大内容
@@ -262,6 +267,10 @@ def _describe_item(schema: dict, config, gkey: str, key: str, item: dict) -> dic
     path = f"{gkey}.{key}"
     kind = item["type"]
     raw = _stored(config, gkey, key)
+    value = _normalize_legacy_value(path, _display_value(item, raw))
+    options = _option_list(item)
+    if options and value not in {opt["value"] for opt in options}:
+        value = _display_value(item, MISSING)
     out = {
         "key": key,
         "path": path,
@@ -269,12 +278,11 @@ def _describe_item(schema: dict, config, gkey: str, key: str, item: dict) -> dic
         "title": _split_title(item.get("description"), key)[1],
         "hint": str(item.get("hint") or ""),
         "default": _display_value(item, MISSING),
-        "value": _normalize_legacy_value(path, _display_value(item, raw)),
+        "value": value,
     }
     if kind in ("int", "float"):
         lo, hi, step, slider = _NUMBER_RULES.get(path, _FALLBACK_RANGE)
         out.update(min=lo, max=hi, step=step, slider=slider)
-    options = _option_list(item)
     if options:
         out["options"] = options
     if path in SECRET_PATHS:
@@ -426,6 +434,10 @@ def _check_patterns(patterns: list, warnings: list) -> None:
         if compiled.search("[happy]"):
             warnings.append(
                 f"过滤规则 {pattern!r} 会匹配 [happy] 这类方括号，情绪标签可能在被识别前就被删掉"
+            )
+        if compiled.search("<whisper>"):
+            warnings.append(
+                f"过滤规则 {pattern!r} 会匹配 <whisper> 这类尖括号，S3 Pro 作用域标签可能在被识别前就被删掉"
             )
         if not compiled.sub("", _REGEX_SAMPLE).strip():
             warnings.append(

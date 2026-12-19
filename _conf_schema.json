@@ -147,18 +147,6 @@
         "default": 0.0,
         "hint": "0 = 不调整，不传该参数；正数更响，负数更轻。"
       },
-      "temperature": {
-        "description": "temperature（0 = 不传）",
-        "type": "float",
-        "default": 0.0,
-        "hint": "仅对旧版 S2 模型（s2-pro / s2.1-pro）生效：越高语气越多变，越低越稳定，0 表示不传（默认 0.7），范围 0~1。在 s3-pro / s3-pro-free 上采样参数由服务端托管，此项不生效。"
-      },
-      "top_p": {
-        "description": "top_p（0 = 不传）",
-        "type": "float",
-        "default": 0.0,
-        "hint": "仅对旧版 S2 模型（s2-pro / s2.1-pro）生效：0 表示不传（默认 0.7），范围 0~1。在 s3-pro / s3-pro-free 上采样参数由服务端托管，此项不生效。"
-      },
       "latency": {
         "description": "延迟 / 质量取舍",
         "type": "string",
@@ -204,6 +192,18 @@
         "type": "text",
         "default": "",
         "hint": "可选 JSON 对象或数组，对应 pronunciation_dictionary 参数。可填服务端词典引用（如 {\"id\": \"...\"} 或 [{\"id\": \"...\"}]）或内联规则数组（如 [{\"type\": \"alias\", \"grapheme\": \"...\", \"alias\": \"...\"}]）。"
+      },
+      "temperature": {
+        "description": "temperature（0 = 不传）",
+        "type": "float",
+        "default": 0.0,
+        "hint": "仅对旧版 S2 模型（s2-pro / s2.1-pro）生效：越高语气越多变，越低越稳定，0 表示不传（默认 0.7），范围 0~1。在 s3-pro / s3-pro-free / drama-3 上采样参数由服务端托管，此项不生效。"
+      },
+      "top_p": {
+        "description": "top_p（0 = 不传）",
+        "type": "float",
+        "default": 0.0,
+        "hint": "仅对旧版 S2 模型（s2-pro / s2.1-pro）生效：0 表示不传（默认 0.7），范围 0~1。在 s3-pro / s3-pro-free / drama-3 上采样参数由服务端托管，此项不生效。"
       },
       "retries": {
         "description": "失败重试次数",

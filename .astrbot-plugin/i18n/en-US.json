@@ -2,7 +2,7 @@
   "views": {
     "console": {
       "title": "Console",
-      "description": "Manage and preview voices, edit common settings, and expand advanced options as needed."
+      "description": "Manage voices, multi-voice chat/persona bindings, live previews, and organized core & advanced settings."
     }
   }
 }

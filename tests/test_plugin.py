@@ -77,8 +77,8 @@ def plugin(tmp_path, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_entry_and_distinct_turns(plugin):
-    assert plugin.context.register_web_api.call_count == 8
-    assert plugin.speech.client.user_agent.endswith("/4.1.0")
+    assert plugin.context.register_web_api.call_count == 10
+    assert plugin.speech.client.user_agent.endswith("/4.1.1")
     previous = plugin.cfg
     for _ in range(2):
         e = Event("[happy] 你好 https://a.com")
@@ -175,7 +175,10 @@ async def test_settings_voice_and_preview(plugin):
     assert plugin.cfg.fish.reference_id == vid
     await api.web_voice_default()
     assert not plugin.cfg.fish.reference_id
+    api._web_body.return_value = {"text": "［happy］ <Whisper>你好</Whisper> [注意]"}
     assert (await api.web_voice_test())["audio"]
+    sent_body = plugin.speech.client._request.await_args.args[2].decode("utf-8")
+    assert '"[happy] <whisper>你好</whisper> 注意"' in sent_body
     assert not list(plugin.speech.client.out_dir.iterdir())
     api._web_body.return_value = {"values": {"fish": {"backend": "astrbot"}}}
     await api.web_settings_save()
@@ -196,3 +199,88 @@ async def test_builtin_file_not_deleted(plugin, tmp_path):
     await plugin.gate_tts(e)
     await plugin.after_reply(e)
     assert path.exists() and not plugin.speech.client._request.called
+
+
+@pytest.mark.asyncio
+async def test_multi_voice_binding_runtime_and_console(plugin):
+    import json
+
+    api = plugin.console
+    v_global = "00001111" * 4
+    v_group = "22223333" * 4
+    v_persona = "44445555" * 4
+
+    # 模拟 AstrBot 人设与平台管理器
+    personas = {"qq:GroupMessage:222_111": "猫娘", "qq:GroupMessage:999": "猫娘"}
+    plugin.context.persona_manager = NS(
+        get_all_personas=AsyncMock(
+            return_value=[NS(persona_id="default"), NS(persona_id="猫娘")]
+        ),
+        get_default_persona_v3=lambda umo=None: {"name": personas.get(umo, "default")},
+    )
+    plugin.context.platform_manager = NS(
+        get_insts=lambda: [NS(meta=lambda: NS(id="qq", name="aiocqhttp"))]
+    )
+
+    for name, vid in (("默认声", v_global), ("群声", v_group), ("猫娘声", v_persona)):
+        api._web_body = AsyncMock(return_value={"name": name, "id": vid})
+        await api.web_voice_save()
+    api._web_body = AsyncMock(return_value={"name": "默认声"})
+    await api.web_voice_use()
+
+    # 绑定人设「猫娘」和群「111」
+    api._web_body = AsyncMock(
+        return_value={"scope": "persona", "target": "猫娘", "voice": "猫娘声"}
+    )
+    await api.web_voice_bind()
+    api._web_body = AsyncMock(
+        return_value={
+            "scope": "group",
+            "target": "111",
+            "voice": "群声",
+            "note": "主群",
+        }
+    )
+    state = await api.web_voice_bind()
+    assert len(state["bindings"]) == 2
+    assert "猫娘" in state["targets"]["personas"]
+    assert state["targets"]["platforms"][0]["id"] == "qq"
+
+    def last_ref():
+        payload = json.loads(plugin.speech.client._request.await_args.args[2])
+        return payload.get("reference_id", "")
+
+    # 1. 群 111 同时满足群绑定和猫娘人设：群聊绑定优先
+    e1 = Event("早上好")
+    await plugin.gate_tts(e1)
+    await plugin.after_reply(e1)
+    assert last_ref() == v_group
+
+    # 2. 主动工具发往群 999（未绑群，但人设是猫娘）：命中人设绑定
+    tool = NS(name=proactive.TOOL)
+    args = {
+        "session": "qq:GroupMessage:999",
+        "messages": [{"type": "plain", "text": "喵呜"}],
+    }
+    await plugin.gate_tool_message(e1, tool, args)
+    assert last_ref() == v_persona
+    await plugin.restore_tool_message(
+        e1,
+        tool,
+        args,
+        NS(content=[NS(text="Message sent to session qq:GroupMessage:999")]),
+    )
+
+    # 3. 重命名音色自动更新绑定，解除绑定后回退到人设/全局音色
+    api._web_body = AsyncMock(
+        return_value={"name": "主群新名", "id": v_group, "old_name": "群声"}
+    )
+    renamed = await api.web_voice_save()
+    assert any(b["voice"] == "主群新名" for b in renamed["bindings"])
+
+    api._web_body = AsyncMock(return_value={"scope": "group", "target": "111"})
+    await api.web_voice_unbind()
+    e2 = Event("下午好")
+    await plugin.gate_tts(e2)
+    await plugin.after_reply(e2)
+    assert last_ref() == v_persona

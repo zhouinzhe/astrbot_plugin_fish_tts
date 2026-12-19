@@ -29,7 +29,9 @@ def test_prepare_strips_links_and_tags():
 
 def test_prepare_and_decide_with_scoped_tags():
     cfg = settings(max_chars=5)
-    chain = [main.Comp.Plain(text="> [happy] <Whisper>你好</Whisper> <slow>世界</slow>")]
+    chain = [
+        main.Comp.Plain(text="> [happy] <Whisper>你好</Whisper> <slow>世界</slow>")
+    ]
     plan = main.decide(chain, cfg)
     assert plan is not None
     assert plan.spoken == "[happy] <whisper>你好</whisper> <slow>世界</slow>"
@@ -59,3 +61,16 @@ def test_defaults():
     cfg = settings()
     assert isinstance(cfg.fish, FishConfig)
     assert cfg.emotion.mode == "english"
+
+
+def test_markdown_and_parenthesized_url_preserved():
+    cfg = settings()
+    spoken, plain, urls, _, _ = main._prepare(
+        "### 标题\n明天 **15~22** 度，推荐 ~~旧版~~ 学习 C#，2*3=6，详见 https://en.wikipedia.org/wiki/Python_(programming_language) 。",
+        cfg,
+    )
+    assert "15~22" in plain and "1522" not in plain
+    assert "C#" in plain and "2*3=6" in plain
+    assert "**" not in plain and "~~" not in plain and "###" not in plain
+    assert urls == ["https://en.wikipedia.org/wiki/Python_(programming_language)"]
+    assert "programming_language" not in spoken

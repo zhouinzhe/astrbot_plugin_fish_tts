@@ -71,16 +71,20 @@ def endpoint(api_base: str) -> str:
     return base + "/v1/tts"
 
 
+_S3_MANAGED_SAMPLING = frozenset({"s3-pro", "s3-pro-free", "drama-3"})
+
+
 def build_payload(text: str, cfg: FishConfig) -> dict:
     """只发有必要的字段：没改过的参数不传，让 Fish 用自己的默认值。"""
     fmt = cfg.format if cfg.format in _FORMATS else "mp3"
     payload: dict = {"text": text, "format": fmt}
     if cfg.reference_id:
         payload["reference_id"] = cfg.reference_id
-    if cfg.temperature > 0:
-        payload["temperature"] = min(1.0, cfg.temperature)
-    if cfg.top_p > 0:
-        payload["top_p"] = min(1.0, cfg.top_p)
+    if cfg.model not in _S3_MANAGED_SAMPLING:
+        if cfg.temperature > 0:
+            payload["temperature"] = min(1.0, cfg.temperature)
+        if cfg.top_p > 0:
+            payload["top_p"] = min(1.0, cfg.top_p)
     prosody: dict = {}
     if abs(cfg.speed - 1.0) > 1e-6:
         prosody["speed"] = max(0.5, min(2.0, cfg.speed))
@@ -151,7 +155,7 @@ class FishTTS:
     # ---------- 连接 ----------
     def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
+            self._session = aiohttp.ClientSession(trust_env=True)
         return self._session
 
     async def close(self) -> None:

@@ -36,7 +36,7 @@ def _clean(messages, cfg):
     return cleaned or messages
 
 
-async def prepare(event, args, cfg, speech):
+async def prepare(event, args, cfg, speech, platform_type=None):
     if not isinstance(args, dict):
         return
     original = messages = args.get("messages")
@@ -55,8 +55,25 @@ async def prepare(event, args, cfg, speech):
     session = str(args.get("session") or origin).strip()
     if ":" not in session and origin.count(":") >= 2:
         session = ":".join([*origin.split(":", 2)[:2], session])
-    if session.split(":", 1)[0] in cfg.skip_platforms:
-        return
+    if cfg.skip_platforms:
+        skipped = {p.casefold() for p in cfg.skip_platforms}
+        target_pid = session.split(":", 1)[0]
+        target_pname = ""
+        ev_pid_fn = getattr(event, "get_platform_id", None)
+        ev_pname_fn = getattr(event, "get_platform_name", None)
+        ev_pid = str(ev_pid_fn() or "") if callable(ev_pid_fn) else ""
+        if (
+            ev_pid
+            and target_pid.casefold() == ev_pid.casefold()
+            and callable(ev_pname_fn)
+        ):
+            target_pname = str(ev_pname_fn() or "")
+        elif callable(platform_type):
+            target_pname = str(platform_type(target_pid) or "")
+        if target_pid.casefold() in skipped or (
+            target_pname and target_pname.casefold() in skipped
+        ):
+            return
     chat = target_chat(event, session)
     delivery = None
     if chat and all(

@@ -1,59 +1,248 @@
-// Fish TTS 控制台：音色库 + 全部设置。所有数据都通过插件后端接口读写（bridge 会带上 Dashboard 的登录身份）。
-// 页面跑在沙箱 iframe 里（allow-scripts allow-forms allow-downloads）：
-//   - 没有 allow-modals：不能用 alert / confirm，提示和确认都在页面里自己做；
-//   - 没有 allow-same-origin：不能用 localStorage，状态只放在内存里。
-// 设置表单是按后端给的设置项定义（来自 _conf_schema.json）自动生成的，新增设置项这里不用改。
+// Fish TTS 控制台 v4.1.1：音色库 + 多音色绑定 + 重新分类的设置中心。
+// 页面运行在 AstrBot 沙箱 iframe（allow-scripts allow-forms allow-downloads）：
+//   - 无 allow-modals：不用 alert / confirm，提示与二次确认均在页内完成；
+//   - 无 allow-same-origin：不用 localStorage，状态由后端接口维护。
 const bridge = window.AstrBotPluginView;
 const $ = (id) => document.getElementById(id);
 
 const els = {
   chips: $("chips"), banners: $("banners"), fatal: $("fatal"), fatalText: $("fatal-text"), retry: $("btn-retry"),
-  tabVoices: $("tab-voices"), tabSettings: $("tab-settings"), tabDot: $("tab-dot"),
-  panelVoices: $("panel-voices"), panelSettings: $("panel-settings"),
+  tabVoices: $("tab-voices"), tabVoiceCount: $("tab-voice-count"),
+  tabBindings: $("tab-bindings"), tabBindCount: $("tab-bind-count"),
+  tabSettings: $("tab-settings"), tabDot: $("tab-dot"),
+  panelVoices: $("panel-voices"), panelBindings: $("panel-bindings"), panelSettings: $("panel-settings"),
   // 音色库
-  testText: $("test-text"), testCurrent: $("btn-test-current"), makeDefault: $("btn-default"), add: $("btn-add"),
-  list: $("list"), count: $("count"),
+  testText: $("test-text"), tagChips: $("tag-chips"), testCurrent: $("btn-test-current"),
+  makeDefault: $("btn-default"), add: $("btn-add"), list: $("list"), count: $("count"),
   formCard: $("form-card"), formTitle: $("form-title"), name: $("f-name"), id: $("f-id"), note: $("f-note"),
   save: $("btn-save"), testForm: $("btn-test-form"), cancel: $("btn-cancel"),
+  // 多音色绑定
+  fallbackVoiceName: $("fallback-voice-name"), bindCount: $("bind-count"), addBind: $("btn-add-bind"),
+  bindFilters: $("bind-filters"), bindFormCard: $("bind-form-card"), bindFormTitle: $("bind-form-title"),
+  bindScopeGroup: $("b-scope-group"), bindCandidates: $("bind-candidates"),
+  bindCandidatesLabel: $("bind-candidates-label"), bindCandidatesList: $("bind-candidates-list"),
+  bindTargetLabel: $("b-target-label"), bindTarget: $("b-target"), bindTargetHelp: $("b-target-help"),
+  bindVoice: $("b-voice"), testBindVoice: $("btn-test-bind-voice"), bindNote: $("b-note"),
+  saveBind: $("btn-save-bind"), cancelBind: $("btn-cancel-bind"), bindList: $("bind-list"),
   // 设置
-  search: $("search"), toggleAll: $("btn-toggle-all"), warnings: $("warnings"), warningsList: $("warnings-list"),
-  warningsClose: $("btn-warnings-close"), groups: $("groups"), noMatch: $("no-match"),
-  common: $("common"), commonCount: $("common-count"), advanced: $("advanced"), advancedCount: $("advanced-count"),
-  advancedToggle: $("btn-advanced"), advancedGroups: $("advanced-groups"), advancedMod: $("advanced-mod"),
-  // 底部
+  search: $("search"), searchClear: $("btn-search-clear"), filterDirty: $("btn-filter-dirty"),
+  toggleAll: $("btn-toggle-all"), sectionNav: $("section-nav"),
+  warnings: $("warnings"), warningsList: $("warnings-list"), warningsClose: $("btn-warnings-close"),
+  common: $("common"), commonCount: $("common-count"), groups: $("groups"),
+  advanced: $("advanced"), advancedCount: $("advanced-count"), advancedToggle: $("btn-advanced"),
+  advancedGroups: $("advanced-groups"), advancedMod: $("advanced-mod"), noMatch: $("no-match"),
+  // 底部与通知
   dock: $("dock"), player: $("player"), playerLabel: $("player-label"), audio: $("audio"), playerClose: $("btn-player-close"),
   savebar: $("savebar"), saveCount: $("save-count"), discard: $("btn-discard"), saveSettings: $("btn-save-settings"),
   toast: $("toast"),
 };
 
 // ---------- 状态 ----------
-let voice = { voices: [], active: "", default_id: "", backend: "fish", has_key: true, max_voices: 50, test_max_chars: 200 };
-let editing = null; // 正在编辑的音色名称；null = 添加新音色
-let confirming = null; // 点过一次「删除」、等待再点一次确认的音色名称
-let confirmTimer = 0;
+let activeTab = "voices";
+let voice = {
+  voices: [], bindings: [], targets: { personas: [], platforms: [], chats: [] },
+  active: "", default_id: "", backend: "fish", has_key: true, max_voices: 50, max_bindings: 200, test_max_chars: 200,
+};
+let editing = null; // 正在编辑的音色原名称；null = 新增
+let confirmingVoice = null;
+let voiceConfirmTimer = 0;
+
+let bindScope = "persona";
+let bindFilter = "all";
+let editingBind = null; // {scope, target}；null = 新增
+let confirmingBind = null; // "scope:target"
+let bindConfirmTimer = 0;
+
 let toastTimer = 0;
-let busy = false; // 有保存 / 修改类请求在进行时，按钮先不响应
+let busy = false;
 let testing = false;
 
-// 只划分展示区域，不改后端分组和路径。新增选项默认进高级设置。
-const commonPaths = new Set([
-  "basic.enabled", "basic.max_chars", "basic.trigger_probability", "basic.proactive_messages",
-  "fish.api_key", "fish.reference_id", "fish.model",
-  "fish_advanced.speed", "fish_advanced.volume", "emotion.enabled", "emotion.inject_prompt",
-  "reading.keep_text", "memory.enabled",
-]);
+// ---------- 设置分类与排序方案（不改动后端配置路径，未登记的新增项自动归入高级兜底组） ----------
+const COMMON_LAYOUT = [
+  {
+    id: "common:trigger",
+    icon: "⚙️",
+    title: "触发与作用范围",
+    desc: "控制总开关、朗读长度上限、触发概率、主动消息与平台跳过",
+    paths: [
+      "basic.enabled",
+      "basic.max_chars",
+      "basic.trigger_probability",
+      "basic.proactive_messages",
+      "basic.only_llm_result",
+      "basic.skip_platforms",
+    ],
+  },
+  {
+    id: "common:fish",
+    icon: "🐟",
+    title: "语音服务与音质",
+    desc: "合成方式、API Key、S3 Pro 模型、默认音色、语速音量与语言提示",
+    withTest: true,
+    paths: [
+      "fish.backend",
+      "fish.api_key",
+      "fish.model",
+      "fish.reference_id",
+      "fish.format",
+      "fish_advanced.speed",
+      "fish_advanced.volume",
+      "fish_advanced.latency",
+      "fish_advanced.language",
+    ],
+  },
+  {
+    id: "common:emotion",
+    icon: "🎭",
+    title: "情绪与表现力标签",
+    desc: "方括号情绪标签与 S3 Pro 尖括号成对作用域标签的识别、注入和剥离",
+    paths: [
+      "emotion.enabled",
+      "emotion.inject_prompt",
+      "emotion.prompt",
+      "emotion.strip_in_text",
+      "emotion.tag_mode",
+    ],
+  },
+  {
+    id: "common:reading",
+    icon: "🧹",
+    title: "消息规则与防重",
+    desc: "保留原文、链接附带策略、遇到代码块或 @ 时的动作，以及同轮重复处理",
+    paths: [
+      "reading.keep_text",
+      "reading.url_action",
+      "reading.skip_if_code",
+      "reading.skip_if_at",
+      "reading.dedupe_same_event",
+    ],
+  },
+  {
+    id: "common:memory",
+    icon: "🧠",
+    title: "语音记忆与引用",
+    desc: "记录机器人发过的语音文字，支持引用语音识别与上下文自动补充",
+    paths: [
+      "memory.enabled",
+      "memory.inject_quote",
+      "memory.recent_mode",
+      "memory.persist",
+    ],
+  },
+];
+
+const ADVANCED_LAYOUT = [
+  {
+    id: "adv:s3_tuning",
+    icon: "🎛️",
+    title: "S3 Pro 精调与旧版采样",
+    desc: "文本与响度标准化、质量保护、自定义发音词典，以及旧版 S2 采样参数",
+    withTest: true,
+    paths: [
+      "fish_advanced.normalize",
+      "fish_advanced.normalize_loudness",
+      "fish_advanced.quality_guard",
+      "fish_advanced.pronunciation_dictionary",
+      "fish_advanced.temperature",
+      "fish_advanced.top_p",
+    ],
+  },
+  {
+    id: "adv:text_clean",
+    icon: "🔍",
+    title: "文本清洗与标签细则",
+    desc: "长度下限、URL / @ / Emoji / Markdown 清洗细节、正则过滤与白名单扩展标签",
+    paths: [
+      "basic.min_chars",
+      "reading.filter_url",
+      "reading.strip_at_text",
+      "reading.strip_emoji",
+      "reading.cleanup_markdown",
+      "reading.custom_filter_patterns",
+      "emotion.max_tags",
+      "emotion.extra_tags",
+    ],
+  },
+  {
+    id: "adv:memory_detail",
+    icon: "🧠",
+    title: "记忆容量与提示模板",
+    desc: "保留条数与时长、唤醒关键词、时间容差以及注入给大模型的说明文案",
+    paths: [
+      "memory.size",
+      "memory.keep_hours",
+      "memory.recent_count",
+      "memory.recent_minutes",
+      "memory.recent_keywords",
+      "memory.match_tolerance",
+      "memory.quote_note",
+      "memory.recent_note",
+    ],
+  },
+  {
+    id: "adv:network",
+    icon: "🌐",
+    title: "网络连接、超时与扩展",
+    desc: "自定义接口反代地址、请求超时上限、失败重试次数与额外 JSON 请求体",
+    paths: [
+      "fish.api_base",
+      "basic.tts_timeout",
+      "fish_advanced.retries",
+      "fish_advanced.extra_body",
+    ],
+  },
+];
+
+const SCOPE_META = {
+  persona: {
+    badge: "🎭 人设",
+    short: "人设",
+    label: "AstrBot 人设名称",
+    placeholder: "例如：default 或你的自定义人设名",
+    help: "当会话使用该 AstrBot 人设且未命中专属群聊/私聊绑定时，自动切换为对应音色。",
+    candTitle: "检测到的人设（点选填入）：",
+  },
+  group: {
+    badge: "👥 群聊",
+    short: "群聊",
+    label: "群号（可选带平台前缀）",
+    placeholder: "例如：123456789 或 qq:123456789",
+    help: "最高优先级。直接填群号可匹配任意平台同号群；多平台重号时填 平台:群号，也可直接粘贴会话标识。",
+    candTitle: "最近活跃的群聊（点选填入）：",
+  },
+  private: {
+    badge: "💬 私聊",
+    short: "私聊",
+    label: "私聊用户 ID（可选带平台前缀）",
+    placeholder: "例如：987654321 或 qq:987654321",
+    help: "最高优先级。直接填对方用户 ID 即可匹配；也可填 平台:用户ID 或直接粘贴会话标识。",
+    candTitle: "最近活跃的私聊（点选填入）：",
+  },
+  platform: {
+    badge: "📱 平台",
+    short: "平台",
+    label: "消息平台标识",
+    placeholder: "例如：qq、aiocqhttp、telegram、lark",
+    help: "可填平台实例 ID 或适配器类型名（不区分大小写），在未命中群聊/私聊与人设绑定时生效。",
+    candTitle: "已接入的平台（点选填入）：",
+  },
+};
+
+const commonPaths = new Set(COMMON_LAYOUT.flatMap((section) => section.paths));
 let advancedOpen = false;
-const itemIndex = new Map(); // 路径 -> 设置项（value 是已保存的值）
-const controls = new Map(); // 路径 -> {set(value), focus(), refreshSecret?()}
-const rows = new Map(); // 路径 -> 这一项的 DOM
-const groupEls = new Map(); // 展示分组 ID -> DOM
-let form = {}; // 路径 -> 表单里当前的值
-let secrets = {}; // 路径 -> {value, clear}：密钥项不回显，只记「这次要改成什么」
-let errors = {}; // 路径 -> 后端返回的错误原因
-const openGroups = new Set(["basic"]);
+let onlyDirty = false;
+const itemIndex = new Map();
+const controls = new Map();
+const rows = new Map();
+const groupEls = new Map();
+const navPills = new Map();
+let form = {};
+let secrets = {};
+let errors = {};
+const openGroups = new Set(["common:trigger", "common:fish"]);
 let query = "";
 
-// ---------- 小工具 ----------
+// ---------- DOM 小工具 ----------
 function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
@@ -79,7 +268,23 @@ function toast(message, isError = false) {
   toastTimer = setTimeout(() => { els.toast.className = ""; }, isError ? 5200 : 3200);
 }
 
-// 修改 / 保存类操作：同一时间只做一件，出错统一用 toast 提示
+async function copyText(text, label = "内容") {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      toast(`已复制${label}`);
+      return;
+    }
+  } catch { /* 沙箱 iframe 未授权 clipboard-write 时走降级复制 */ }
+  const area = el("textarea", { style: "position:fixed;left:-9999px;top:0;opacity:0" });
+  area.value = text;
+  document.body.append(area);
+  area.select();
+  const ok = document.execCommand?.("copy");
+  area.remove();
+  toast(ok ? `已复制${label}` : "浏览器限制了自动复制，请长按或双击手动复制", !ok);
+}
+
 async function run(task) {
   if (busy) return undefined;
   busy = true;
@@ -95,25 +300,31 @@ async function run(task) {
   }
 }
 
-// 底部的播放条 / 保存条：有内容才显示，并把它的高度告诉页面，内容不会被盖住
 function syncDock() {
   els.dock.hidden = els.player.hidden && els.savebar.hidden;
   document.documentElement.style.setProperty("--dock-h", els.dock.hidden ? "0px" : `${els.dock.offsetHeight}px`);
 }
 new ResizeObserver(syncDock).observe(els.dock);
 
-// ---------- 标签页 ----------
+// ---------- 标签页切换 ----------
 function setTab(name) {
-  const isVoices = name === "voices";
-  els.tabVoices.setAttribute("aria-selected", String(isVoices));
-  els.tabSettings.setAttribute("aria-selected", String(!isVoices));
-  els.panelVoices.hidden = !isVoices;
-  els.panelSettings.hidden = isVoices;
+  activeTab = name;
+  const map = {
+    voices: [els.tabVoices, els.panelVoices],
+    bindings: [els.tabBindings, els.panelBindings],
+    settings: [els.tabSettings, els.panelSettings],
+  };
+  for (const [key, [tab, panel]] of Object.entries(map)) {
+    const selected = key === name;
+    tab.setAttribute("aria-selected", String(selected));
+    panel.hidden = !selected;
+  }
   window.scrollTo({ top: 0 });
 }
 
 function revealSettings(paths) {
   setTab("settings");
+  onlyDirty = false;
   for (const path of paths) {
     const row = rows.get(path);
     if (!row) continue;
@@ -121,65 +332,150 @@ function revealSettings(paths) {
     if (!commonPaths.has(path)) advancedOpen = true;
   }
   query = els.search.value = "";
+  els.searchClear.hidden = true;
   applyVisibility();
   const first = paths[0];
-  rows.get(first)?.root.scrollIntoView({ block: "center" });
+  const targetRow = rows.get(first)?.root;
+  if (targetRow) {
+    targetRow.scrollIntoView({ behavior: "smooth", block: "center" });
+    targetRow.classList.remove("flash");
+    void targetRow.offsetWidth;
+    targetRow.classList.add("flash");
+  }
   controls.get(first)?.focus();
 }
 
-// ---------- 顶部状态 ----------
-const savedValue = (path, fallback) => (itemIndex.has(path) ? itemIndex.get(path).value : fallback);
+function jumpToGroup(groupId) {
+  setTab("settings");
+  openGroups.add(groupId);
+  const parts = groupEls.get(groupId);
+  if (parts?.advanced) advancedOpen = true;
+  applyVisibility();
+  parts?.root.scrollIntoView({ behavior: "smooth", block: "start" });
+}
 
-function chip(kind, label, value) {
+// ---------- 顶部状态与横幅 ----------
+const savedValue = (path, fallback) => (itemIndex.has(path) ? itemIndex.get(path).value : fallback);
+const fallbackVoiceLabel = () => voice.active || (voice.default_id ? "设置里的默认 ID" : "Fish 官方默认");
+
+function chip(kind, label, value, onclick = null) {
+  if (onclick) {
+    return el("button", { type: "button", class: `chip ${kind}`.trim(), onclick }, `${label} `, el("b", { text: value }));
+  }
   return el("span", { class: `chip ${kind}`.trim() }, `${label} `, el("b", { text: value }));
 }
 
 function renderStatus() {
   const enabled = savedValue("basic.enabled", true);
   const viaFish = voice.backend === "fish";
-  const chips = [chip(enabled ? "ok" : "warn", "插件", enabled ? "已开启" : "已关闭"), chip(viaFish ? "ok" : "", "合成", viaFish ? "Fish 直连" : "AstrBot 内置")];
-  if (viaFish) chips.push(chip(voice.has_key ? "ok" : "warn", "API Key", voice.has_key ? "已设置" : "未设置"));
-  if (viaFish) chips.push(chip("", "音色", voice.active || (voice.default_id ? "设置里的默认 ID" : "Fish 默认")));
+  const bindTotal = (voice.bindings || []).length;
+
+  const chips = [
+    chip(enabled ? "ok" : "warn", "插件", enabled ? "已开启" : "已关闭", () => revealSettings(["basic.enabled"])),
+    chip(viaFish ? "ok" : "", "合成", viaFish ? "Fish 直连" : "AstrBot 内置", () => revealSettings(["fish.backend"])),
+  ];
+  if (viaFish) {
+    chips.push(chip(voice.has_key ? "ok" : "warn", "API Key", voice.has_key ? "已设置" : "未设置", () => revealSettings(["fish.api_key"])));
+    chips.push(chip("", "默认音色", fallbackVoiceLabel(), () => setTab("voices")));
+    chips.push(chip(bindTotal ? "accent" : "", "多音色绑定", bindTotal ? `${bindTotal} 条规则` : "未设置", () => setTab("bindings")));
+  }
   els.chips.replaceChildren(...chips);
+
+  els.tabVoiceCount.hidden = !voice.voices.length;
+  els.tabVoiceCount.textContent = String(voice.voices.length);
+  els.tabBindCount.hidden = !bindTotal;
+  els.tabBindCount.textContent = String(bindTotal);
+  els.fallbackVoiceName.textContent = fallbackVoiceLabel();
 
   const warn = [];
   if (!enabled) warn.push(["插件总开关已关闭，现在不会转语音，也不会处理情绪标签。", "basic.enabled", "去开启"]);
-  if (!viaFish) warn.push(["当前使用 AstrBot 内置合成。切换到 Fish 直连并保存后，才能使用这里的音色和试听。", "fish.backend", "去修改"]);
+  if (!viaFish) warn.push(["当前使用 AstrBot 内置合成。切换到 Fish 直连并保存后，音色库、多音色绑定和试听才会生效。", "fish.backend", "去切换"]);
   if (viaFish && !voice.has_key) warn.push(["还没有填写 Fish API Key，无法试听，也无法合成语音。", "fish.api_key", "去填写"]);
   els.banners.replaceChildren(
     ...warn.map(([text, path, label]) => el("div", { class: "banner" }, el("span", { text }), el("button", { type: "button", text: label, onclick: () => revealSettings([path]) }))),
   );
 }
 
-// ---------- 音色库 ----------
+// ---------- 1. 音色库 ----------
+function insertTestTag(prefix, wrapTag) {
+  const area = els.testText;
+  const start = area.selectionStart ?? area.value.length;
+  const end = area.selectionEnd ?? area.value.length;
+  if (wrapTag) {
+    const selected = area.value.slice(start, end);
+    const sample = selected || (area.value.trim() ? "重点内容" : "晚安，明天见！");
+    const open = `<${wrapTag}>`;
+    const close = `</${wrapTag}>`;
+    const next = area.value.slice(0, start) + open + sample + close + area.value.slice(end);
+    if (next.length <= area.maxLength) {
+      area.value = next;
+      area.focus();
+      area.setSelectionRange(start + open.length, start + open.length + sample.length);
+    }
+    return;
+  }
+  const next = area.value.slice(0, start) + prefix + area.value.slice(end);
+  if (next.length <= area.maxLength) {
+    area.value = next;
+    area.focus();
+    const caret = start + prefix.length;
+    area.setSelectionRange(caret, caret);
+  }
+}
+
 function renderVoices() {
   const { voices, max_voices: max } = voice;
   els.count.textContent = `${voices.length} / ${max}`;
   els.makeDefault.hidden = !voice.active;
-  els.testCurrent.textContent = voice.active ? `试听「${voice.active}」` : "试听当前音色";
+  els.testCurrent.textContent = voice.active ? `试听全局默认「${voice.active}」` : "试听全局默认音色";
   els.list.replaceChildren(...voices.map(renderVoice));
   updateTests();
   if (!voices.length) {
-    els.list.append(el("p", { class: "empty muted", text: "还没有保存音色。点「添加音色」，填写名称和音色 ID 就行。" }));
+    els.list.replaceChildren(
+      el("div", { class: "empty-card", style: "grid-column: 1 / -1;" },
+        el("p", { class: "muted", text: "音色库还是空的。添加常用 Fish 音色后，可以随时切换全局音色，或为不同人设与群聊绑定专属声音。" }),
+        el("button", { type: "button", class: "primary", text: "＋ 添加第一个音色", onclick: () => triggerAddVoice() }),
+      ),
+    );
   }
 }
 
 function renderVoice(item) {
-  const confirmNow = confirming === item.name;
+  const confirmNow = confirmingVoice === item.name;
   const head = el("div", { class: "voice-head" }, el("strong", { text: item.name }));
-  if (item.active) head.append(el("span", { class: "badge", text: "使用中" }));
+  if (item.active) head.append(el("span", { class: "badge", text: "全局默认" }));
+  if (item.bindings_count > 0) {
+    head.append(el("button", {
+      type: "button",
+      class: "badge subtle",
+      text: `已绑定 ${item.bindings_count} 处`,
+      title: "查看多音色绑定规则",
+      onclick: () => { bindFilter = "all"; setTab("bindings"); renderBindings(); },
+    }));
+  }
 
-  const buttons = el("div", { class: "row" }, el("button", { type: "button", "data-test": "", text: "试听", onclick: () => testVoice({ name: item.name }) }));
-  if (!item.active) buttons.append(el("button", { type: "button", class: "primary", text: "使用", onclick: () => useVoice(item.name) }));
-  buttons.append(
-    el("button", { type: "button", text: "编辑", onclick: () => startEdit(item) }),
-    el("button", { type: "button", class: confirmNow ? "danger" : "", text: confirmNow ? "再点一次删除" : "删除", onclick: () => removeVoice(item.name) }),
+  const idRow = el("div", { class: "vid-row" },
+    el("code", { class: "vid", text: item.id, title: item.id }),
+    el("button", { type: "button", class: "copy-btn", text: "复制 ID", onclick: () => copyText(item.id, `「${item.name}」的音色 ID`) }),
   );
 
-  const card = el("article", { class: item.active ? "voice active" : "voice" }, head);
-  if (item.note) card.append(el("p", { class: "note", text: item.note }));
-  card.append(el("code", { class: "vid", text: item.id }), buttons);
-  return card;
+  const buttons = el("div", { class: "row" },
+    el("button", { type: "button", "data-test": "", text: "试听", onclick: () => testVoice({ name: item.name }) }),
+  );
+  if (!item.active) {
+    buttons.append(el("button", { type: "button", class: "primary", text: "设为默认", onclick: () => useVoice(item.name) }));
+  }
+  buttons.append(
+    el("button", { type: "button", class: "soft", text: "绑定…", onclick: () => startBindForVoice(item.name) }),
+    el("button", { type: "button", text: "编辑", onclick: () => startEdit(item) }),
+    el("button", { type: "button", class: confirmNow ? "danger" : "", text: confirmNow ? "确认删除" : "删除", onclick: () => removeVoice(item.name) }),
+  );
+
+  const top = el("div", {}, head);
+  if (item.note) top.append(el("p", { class: "note", text: item.note }));
+  top.append(idRow);
+
+  return el("article", { class: item.active ? "voice active" : "voice" }, top, buttons);
 }
 
 function openForm(open) {
@@ -191,32 +487,44 @@ function openForm(open) {
 function resetForm() {
   editing = null;
   els.name.value = els.id.value = els.note.value = "";
-  els.name.disabled = false;
   els.formTitle.textContent = "添加音色";
   els.save.textContent = "保存";
   openForm(false);
 }
 
+function triggerAddVoice() {
+  setTab("voices");
+  resetForm();
+  openForm(true);
+  els.formCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  els.name.focus({ preventScroll: true });
+}
+
 function startEdit(item) {
   editing = item.name;
   els.name.value = item.name;
-  els.name.disabled = true; // 改名请删掉重建
   els.id.value = item.id;
   els.note.value = item.note;
   els.formTitle.textContent = `编辑「${item.name}」`;
   els.save.textContent = "保存修改";
   openForm(true);
   els.formCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  els.name.focus({ preventScroll: true });
 }
 
 function applyVoiceState(next) {
-  voice = next;
+  voice = {
+    ...voice,
+    ...next,
+    bindings: next.bindings || [],
+    targets: next.targets || { personas: [], platforms: [], chats: [] },
+  };
   els.testText.maxLength = voice.test_max_chars;
   renderVoices();
+  renderBindings();
   renderStatus();
 }
 
-// 改动类接口：后端返回 {message, ...最新状态}
 async function mutate(endpoint, body = {}) {
   const result = await bridge.apiPost(endpoint, body);
   applyVoiceState(result);
@@ -224,39 +532,310 @@ async function mutate(endpoint, body = {}) {
 }
 
 const saveVoice = () => run(async () => {
-  await mutate("voices/save", { name: els.name.value, id: els.id.value, note: els.note.value });
+  const payload = { name: els.name.value, id: els.id.value, note: els.note.value };
+  if (editing) payload.old_name = editing;
+  await mutate("voices/save", payload);
   resetForm();
 });
 
 const useVoice = (name) => run(() => mutate("voices/use", { name }));
 
 function removeVoice(name) {
-  if (confirming !== name) { // 第一次点：先变成「再点一次删除」，4 秒内没再点就恢复
-    confirming = name;
-    clearTimeout(confirmTimer);
-    confirmTimer = setTimeout(() => { confirming = null; renderVoices(); }, 4000);
+  if (confirmingVoice !== name) {
+    confirmingVoice = name;
+    clearTimeout(voiceConfirmTimer);
+    voiceConfirmTimer = setTimeout(() => { confirmingVoice = null; renderVoices(); }, 4000);
     renderVoices();
     return;
   }
-  clearTimeout(confirmTimer);
-  confirming = null;
+  clearTimeout(voiceConfirmTimer);
+  confirmingVoice = null;
   run(async () => {
     await mutate("voices/remove", { name });
     if (editing === name) resetForm();
   });
 }
 
-// ---------- 试听 ----------
-function updateTests() {
-  const unavailable = testing || voice.backend !== "fish" || form["fish.backend"] !== "fish";
-  const key = secrets["fish.api_key"];
-  for (const button of els.panelVoices.querySelectorAll("[data-test]")) button.disabled = unavailable || !voice.has_key;
-  for (const button of els.panelSettings.querySelectorAll("[data-test]")) {
-    button.disabled = unavailable || key?.clear || !(voice.has_key || key?.value.trim());
+// ---------- 2. 多音色绑定 ----------
+function setBindScope(scope) {
+  bindScope = SCOPE_META[scope] ? scope : "persona";
+  for (const btn of els.bindScopeGroup.querySelectorAll("[data-scope]")) {
+    const active = btn.dataset.scope === bindScope;
+    btn.setAttribute("aria-checked", String(active));
+  }
+  const meta = SCOPE_META[bindScope];
+  els.bindTargetLabel.textContent = meta.label;
+  els.bindTarget.placeholder = meta.placeholder;
+  els.bindTargetHelp.textContent = meta.help;
+  els.bindTarget.classList.toggle("mono", bindScope !== "persona");
+  renderBindCandidates();
+}
+
+function existingBindingVoice(scope, target) {
+  const low = String(target || "").trim().toLowerCase();
+  const hit = (voice.bindings || []).find((b) => b.scope === scope && b.target.toLowerCase() === low);
+  return hit ? hit.voice : "";
+}
+
+function renderBindCandidates() {
+  const targets = voice.targets || {};
+  const current = els.bindTarget.value.trim().toLowerCase();
+  const chips = [];
+
+  if (bindScope === "persona") {
+    const list = [...new Set(["default", ...(targets.personas || [])])];
+    for (const pid of list) {
+      const bound = existingBindingVoice("persona", pid);
+      const selected = current === pid.toLowerCase();
+      chips.push(el("button", {
+        type: "button",
+        class: `cand-chip${selected ? " selected" : ""}`,
+        onclick: () => { els.bindTarget.value = pid; renderBindCandidates(); },
+      }, el("span", { text: pid }), bound ? el("span", { class: "cand-meta", text: `→ ${bound}` }) : null));
+    }
+  } else if (bindScope === "group" || bindScope === "private") {
+    const chats = (targets.chats || []).filter((c) => c.scope === bindScope);
+    // 判断是否存在跨平台同 ID，若有则默认填入 platform:id
+    const idCounts = {};
+    for (const c of chats) idCounts[c.id] = (idCounts[c.id] || 0) + 1;
+    for (const c of chats) {
+      const val = idCounts[c.id] > 1 && c.platform ? `${c.platform}:${c.id}` : c.id;
+      const bound = existingBindingVoice(bindScope, val) || (c.platform ? existingBindingVoice(bindScope, `${c.platform}:${c.id}`) : "");
+      const selected = current === val.toLowerCase() || (c.platform && current === `${c.platform}:${c.id}`.toLowerCase());
+      const metaParts = [c.name, c.platform, bound ? `→ ${bound}` : ""].filter(Boolean);
+      chips.push(el("button", {
+        type: "button",
+        class: `cand-chip${selected ? " selected" : ""}`,
+        onclick: () => {
+          els.bindTarget.value = val;
+          if (c.name && !els.bindNote.value.trim()) els.bindNote.value = c.name.slice(0, 60);
+          renderBindCandidates();
+        },
+      }, el("span", { class: "mono", text: c.id }), metaParts.length ? el("span", { class: "cand-meta", text: `(${metaParts.join(" · ")})` }) : null));
+    }
+  } else if (bindScope === "platform") {
+    for (const p of targets.platforms || []) {
+      const bound = existingBindingVoice("platform", p.id);
+      const selected = current === p.id.toLowerCase();
+      const extra = [p.type && p.type !== p.id ? p.type : "", bound ? `→ ${bound}` : ""].filter(Boolean);
+      chips.push(el("button", {
+        type: "button",
+        class: `cand-chip${selected ? " selected" : ""}`,
+        onclick: () => { els.bindTarget.value = p.id; renderBindCandidates(); },
+      }, el("span", { class: "mono", text: p.id }), extra.length ? el("span", { class: "cand-meta", text: `(${extra.join(" · ")})` }) : null));
+    }
+  }
+
+  els.bindCandidates.hidden = chips.length === 0;
+  if (chips.length) {
+    els.bindCandidatesLabel.textContent = SCOPE_META[bindScope].candTitle;
+    els.bindCandidatesList.replaceChildren(...chips);
   }
 }
 
-// target: {name} 试音色库里的音色；{id} 试还没保存的 ID；{} 试当前在用的音色
+function populateBindVoiceSelect(preferred = "") {
+  const options = voice.voices.map((v) => el("option", {
+    value: v.name,
+    text: v.note ? `${v.name}（${v.note}）` : v.name,
+  }));
+  els.bindVoice.replaceChildren(...options);
+  const pick = preferred && voice.voices.some((v) => v.name === preferred)
+    ? preferred
+    : (voice.active || voice.voices[0]?.name || "");
+  if (pick) els.bindVoice.value = pick;
+}
+
+function openBindForm(open) {
+  if (open && !voice.voices.length) {
+    toast("请先在「音色库」添加至少一个音色，再创建绑定", true);
+    triggerAddVoice();
+    return;
+  }
+  els.bindFormCard.hidden = !open;
+  els.addBind.setAttribute("aria-expanded", String(open));
+  els.addBind.textContent = open ? "收起表单" : "＋ 新增绑定";
+  if (open) {
+    populateBindVoiceSelect(els.bindVoice.value);
+    setBindScope(bindScope);
+  }
+  updateTests();
+}
+
+function resetBindForm() {
+  editingBind = null;
+  els.bindTarget.value = "";
+  els.bindNote.value = "";
+  els.bindFormTitle.textContent = "新增音色绑定";
+  els.saveBind.textContent = "保存绑定";
+  openBindForm(false);
+}
+
+function startBindForVoice(voiceName) {
+  setTab("bindings");
+  editingBind = null;
+  els.bindTarget.value = "";
+  els.bindNote.value = "";
+  els.bindFormTitle.textContent = `为「${voiceName}」新增绑定`;
+  els.saveBind.textContent = "保存绑定";
+  openBindForm(true);
+  populateBindVoiceSelect(voiceName);
+  els.bindFormCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  els.bindTarget.focus({ preventScroll: true });
+}
+
+function startEditBind(item) {
+  editingBind = { scope: item.scope, target: item.target };
+  bindScope = item.scope;
+  openBindForm(true);
+  populateBindVoiceSelect(item.voice);
+  els.bindTarget.value = item.target;
+  els.bindNote.value = item.note || "";
+  setBindScope(item.scope);
+  els.bindFormTitle.textContent = `编辑${SCOPE_META[item.scope]?.short || ""}绑定`;
+  els.saveBind.textContent = "保存修改";
+  els.bindFormCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  els.bindTarget.focus({ preventScroll: true });
+}
+
+const saveBinding = () => run(async () => {
+  const payload = {
+    scope: bindScope,
+    target: els.bindTarget.value,
+    voice: els.bindVoice.value,
+    note: els.bindNote.value,
+  };
+  if (editingBind) {
+    payload.old_scope = editingBind.scope;
+    payload.old_target = editingBind.target;
+  }
+  await mutate("voices/bind", payload);
+  resetBindForm();
+});
+
+function removeBinding(item) {
+  const key = `${item.scope}:${item.target.toLowerCase()}`;
+  if (confirmingBind !== key) {
+    confirmingBind = key;
+    clearTimeout(bindConfirmTimer);
+    bindConfirmTimer = setTimeout(() => { confirmingBind = null; renderBindings(); }, 4000);
+    renderBindings();
+    return;
+  }
+  clearTimeout(bindConfirmTimer);
+  confirmingBind = null;
+  run(async () => {
+    await mutate("voices/unbind", { scope: item.scope, target: item.target });
+    if (editingBind && editingBind.scope === item.scope && editingBind.target === item.target) {
+      resetBindForm();
+    }
+  });
+}
+
+function renderBindings() {
+  const bindings = voice.bindings || [];
+  const max = voice.max_bindings || 200;
+  els.bindCount.textContent = `${bindings.length} / ${max}`;
+
+  // 统计各类型数量并更新筛选器
+  const counts = { all: bindings.length, group: 0, private: 0, persona: 0, platform: 0 };
+  for (const b of bindings) counts[b.scope] = (counts[b.scope] || 0) + 1;
+  els.bindFilters.hidden = bindings.length === 0;
+  if (bindFilter !== "all" && !counts[bindFilter]) bindFilter = "all";
+  for (const btn of els.bindFilters.querySelectorAll("[data-bind-filter]")) {
+    const key = btn.dataset.bindFilter;
+    const label = key === "all" ? "全部" : SCOPE_META[key].short;
+    const n = counts[key] || 0;
+    btn.textContent = n ? `${label} (${n})` : label;
+    btn.hidden = key !== "all" && n === 0;
+    btn.setAttribute("aria-pressed", String(key === bindFilter));
+  }
+
+  if (!els.bindFormCard.hidden) {
+    const currentVoice = els.bindVoice.value;
+    if (!voice.voices.length) resetBindForm();
+    else {
+      populateBindVoiceSelect(currentVoice);
+      renderBindCandidates();
+    }
+  }
+
+  if (!voice.voices.length) {
+    els.bindList.replaceChildren(
+      el("div", { class: "empty-card", style: "grid-column: 1 / -1;" },
+        el("p", { class: "muted", text: "还没有可用的音色。先在「音色库」保存几个音色，再来给不同人设、群聊或平台分配专属声音吧。" }),
+        el("button", { type: "button", class: "primary", text: "去音色库添加音色", onclick: () => triggerAddVoice() }),
+      ),
+    );
+    updateTests();
+    return;
+  }
+
+  const order = { group: 0, private: 1, persona: 2, platform: 3 };
+  const visible = bindings
+    .filter((b) => bindFilter === "all" || b.scope === bindFilter)
+    .sort((a, b) => (order[a.scope] ?? 9) - (order[b.scope] ?? 9));
+
+  if (!visible.length) {
+    els.bindList.replaceChildren(
+      el("div", { class: "empty-card", style: "grid-column: 1 / -1;" },
+        el("p", { class: "muted", text: "还没有添加多音色绑定规则。目前所有聊天均使用全局默认音色。" }),
+        el("button", { type: "button", class: "soft", text: "＋ 创建第一条绑定规则", onclick: () => openBindForm(true) }),
+      ),
+    );
+    updateTests();
+    return;
+  }
+
+  els.bindList.replaceChildren(...visible.map((item) => {
+    const meta = SCOPE_META[item.scope] || SCOPE_META.group;
+    const key = `${item.scope}:${item.target.toLowerCase()}`;
+    const confirmNow = confirmingBind === key;
+    const top = el("div", {},
+      el("div", { class: "bind-top" },
+        el("span", { class: `scope-tag scope-${item.scope}`, text: meta.badge }),
+        el("span", { class: `bind-target${item.scope === "persona" ? " is-persona" : ""}`, text: item.target }),
+      ),
+      el("div", { class: "bind-route", style: "margin-top: 8px;" },
+        el("span", { class: "muted", text: "使用音色 →" }),
+        el("span", { class: "bind-voice-pill", text: `🔊 ${item.voice}` }),
+      ),
+      item.note ? el("p", { class: "note", text: item.note }) : null,
+    );
+    const actions = el("div", { class: "row" },
+      el("button", { type: "button", "data-test": "", text: "试听", onclick: () => testVoice({ name: item.voice }) }),
+      el("button", { type: "button", text: "编辑", onclick: () => startEditBind(item) }),
+      el("button", {
+        type: "button",
+        class: confirmNow ? "danger" : "",
+        text: confirmNow ? "确认解除" : "解除绑定",
+        onclick: () => removeBinding(item),
+      }),
+    );
+    return el("article", { class: "bind-card" }, top, actions);
+  }));
+  updateTests();
+}
+
+// ---------- 试听播放 ----------
+function updateTests() {
+  const savedFishReady = !testing && voice.backend === "fish" && voice.has_key;
+  for (const button of els.panelVoices.querySelectorAll("[data-test]")) {
+    button.disabled = !savedFishReady;
+  }
+  for (const button of els.panelBindings.querySelectorAll("[data-test]")) {
+    button.disabled = !savedFishReady;
+  }
+  // 设置页「保存并试听」：只要表单里选的是 Fish 直连且（已有已存 Key 或刚填了新 Key），就能一键保存并试听
+  const key = secrets["fish.api_key"];
+  const formFishReady = !testing
+    && form["fish.backend"] === "fish"
+    && !key?.clear
+    && Boolean(voice.has_key || key?.value.trim());
+  for (const button of els.panelSettings.querySelectorAll("[data-test]")) {
+    button.disabled = !formFishReady;
+  }
+}
+
 function closePlayer() {
   els.audio.pause();
   els.audio.removeAttribute("src");
@@ -266,10 +845,10 @@ function closePlayer() {
 }
 
 async function testVoice(target) {
-  if (testing || voice.backend !== "fish" || form["fish.backend"] !== "fish" || !voice.has_key) return;
+  if (testing || voice.backend !== "fish" || !voice.has_key) return;
   testing = true;
   updateTests();
-  els.playerLabel.textContent = "合成中…";
+  els.playerLabel.textContent = "正在请求 Fish Audio 合成…";
   els.audio.hidden = true;
   els.player.hidden = false;
   syncDock();
@@ -283,7 +862,7 @@ async function testVoice(target) {
     try {
       await els.audio.play();
     } catch {
-      els.playerLabel.textContent += "（浏览器没有自动播放，点播放键收听）";
+      els.playerLabel.textContent += "（浏览器拦截了自动播放，点播放键收听）";
     }
   } catch (error) {
     closePlayer();
@@ -294,13 +873,12 @@ async function testVoice(target) {
   }
 }
 
-// 设置页里的「试听」：有没保存的修改就先保存，再用保存后的设置试听
 async function testWithSettings() {
   if (dirtyCount() && !(await saveSettings())) return;
   await testVoice({});
 }
 
-// ---------- 设置：值与状态 ----------
+// ---------- 3. 设置：状态与校验联动 ----------
 const normalize = (item, value) => {
   if (item.type === "list") return (value || []).map((line) => line.trim()).filter(Boolean);
   if (item.type === "string" || item.type === "text") return String(value ?? "").trim();
@@ -344,9 +922,9 @@ function onEdit(path, value) {
   form[path] = value;
   delete errors[path];
   refresh();
+  if (onlyDirty) applyVisibility();
 }
 
-// 把「已改动 / 未生效 / 出错 / 保存条」这些状态刷新到界面上（不重建表单，输入框不会丢焦点）
 function refresh() {
   const modified = {};
   let advancedModified = 0;
@@ -370,40 +948,61 @@ function refresh() {
   }
   const total = Object.values(modified).reduce((sum, n) => sum + n, 0);
   for (const [key, parts] of groupEls) {
-    parts.mod.hidden = !modified[key];
-    parts.mod.textContent = `${modified[key] || 0} 处修改`;
+    const count = modified[key] || 0;
+    parts.mod.hidden = !count;
+    parts.mod.textContent = `${count} 处修改`;
     if (parts.test) parts.test.textContent = total ? "保存并试听" : "试听当前设置";
+    const pill = navPills.get(key);
+    if (pill) {
+      pill.classList.toggle("has-mod", count > 0);
+      pill.textContent = count > 0 ? `${parts.shortTitle} · ${count}` : parts.shortTitle;
+    }
   }
   els.advancedMod.hidden = advancedModified === 0;
   els.advancedMod.textContent = `${advancedModified} 处修改`;
+
+  els.filterDirty.hidden = total === 0 && !onlyDirty;
+  els.filterDirty.classList.toggle("active", onlyDirty);
+  els.filterDirty.textContent = onlyDirty ? "显示全部" : `只看已改 (${total})`;
+  if (total === 0 && onlyDirty) {
+    onlyDirty = false;
+    applyVisibility();
+  }
+
   updateTests();
   els.savebar.hidden = total === 0;
-  els.saveCount.textContent = `${total} 项设置还没保存`;
+  els.saveCount.textContent = `${total} 项设置待保存`;
   els.tabDot.hidden = total === 0;
   syncDock();
 }
 
-// ---------- 设置：搜索与展开 ----------
-function matchesQuery(item) {
+// ---------- 设置：搜索、筛选与折叠 ----------
+function matchesFilter(item) {
+  if (onlyDirty && !isDirty(item)) return false;
   if (!query) return true;
-  return `${item.title} ${item.hint} ${item.path}`.toLowerCase().includes(query);
+  const optText = (item.options || []).map((o) => `${o.value} ${o.label}`).join(" ");
+  return `${item.title} ${item.hint} ${item.path} ${optText}`.toLowerCase().includes(query);
 }
 
 function applyVisibility() {
-  let common = 0, advanced = 0;
+  const filtering = Boolean(query || onlyDirty);
+  let common = 0;
+  let advanced = 0;
   for (const [id, parts] of groupEls) {
     let hits = 0;
     for (const path of parts.paths) {
-      const match = matchesQuery(itemIndex.get(path));
+      const match = matchesFilter(itemIndex.get(path));
       rows.get(path).root.hidden = !match;
       if (match) hits++;
     }
-    const open = query ? hits > 0 : openGroups.has(id);
+    const open = filtering ? hits > 0 : openGroups.has(id);
     parts.root.hidden = hits === 0;
     parts.body.hidden = !open;
     parts.head.setAttribute("aria-expanded", String(open));
-    parts.head.disabled = Boolean(query);
+    parts.head.disabled = filtering;
     parts.count.textContent = `${hits} 项`;
+    const pill = navPills.get(id);
+    if (pill) pill.hidden = hits === 0;
     if (parts.advanced) advanced += hits;
     else common += hits;
   }
@@ -411,11 +1010,12 @@ function applyVisibility() {
   els.commonCount.textContent = `${common} 项`;
   els.advanced.hidden = !advanced;
   els.advancedCount.textContent = `${advanced} 项`;
-  els.advancedGroups.hidden = !(query || advancedOpen);
+  els.advancedGroups.hidden = !(filtering || advancedOpen);
   els.advancedToggle.setAttribute("aria-expanded", String(!els.advancedGroups.hidden));
-  els.advancedToggle.disabled = Boolean(query);
+  els.advancedToggle.disabled = filtering;
   els.noMatch.hidden = common + advanced > 0;
-  els.toggleAll.hidden = Boolean(query);
+  els.sectionNav.hidden = common + advanced === 0;
+  els.toggleAll.hidden = filtering;
   els.toggleAll.textContent = allOpen() ? "全部收起" : "全部展开";
 }
 
@@ -427,11 +1027,11 @@ function toggleGroup(key) {
   applyVisibility();
 }
 
-// ---------- 设置：控件 ----------
+// ---------- 设置：控件渲染 ----------
 const rangeText = (item) => `范围 ${item.min} ~ ${item.max}`;
 
 function numberControl(item, id) {
-  const noMinus = item.min >= 0; // iOS 的纯数字键盘没有负号，有负数的项不限定键盘
+  const noMinus = item.min >= 0;
   const input = el("input", {
     type: "number", id, min: item.min, max: item.max, step: "any", autocomplete: "off",
     inputmode: noMinus ? (item.type === "int" ? "numeric" : "decimal") : null,
@@ -536,6 +1136,7 @@ function resetItem(path) {
   controls.get(path).set(form[path]);
   delete errors[path];
   refresh();
+  if (onlyDirty) applyVisibility();
 }
 
 function buildItem(item, groupId) {
@@ -545,7 +1146,17 @@ function buildItem(item, groupId) {
   control.set(form[item.path]);
 
   const wide = item.type === "text" || item.type === "list" || (item.type === "string" && !item.options);
-  const needs = el("p", { class: "item-needs", text: item.needs ? `未生效：${item.needs}` : "", hidden: true });
+  const depPaths = (item.depends || []).map((d) => d.path).filter(Boolean);
+  const needs = depPaths.length
+    ? el("button", {
+        type: "button",
+        class: "item-needs",
+        text: item.needs ? `未生效：${item.needs} ↗` : "",
+        title: "点击定位到前置开关",
+        hidden: true,
+        onclick: () => revealSettings(depPaths),
+      })
+    : el("p", { class: "item-needs", text: item.needs ? `未生效：${item.needs}` : "", hidden: true });
   const reset = el("button", { type: "button", class: "link", text: "恢复默认", hidden: true, onclick: () => resetItem(item.path) });
   const error = el("p", { class: "item-error", role: "alert", hidden: true });
   const meta = el("div", { class: "item-meta" }, el("span", { class: "range", text: item.type === "int" || item.type === "float" ? rangeText(item) : "" }), reset);
@@ -555,20 +1166,29 @@ function buildItem(item, groupId) {
   return root;
 }
 
-function buildGroup(group, advanced) {
-  const id = advanced ? `advanced:${group.key}` : group.key;
+function buildSection(section, items, advanced) {
+  const { id, icon, title, desc, withTest } = section;
   const count = el("span", { class: "group-meta" });
   const mod = el("span", { class: "group-mod", hidden: true });
   const head = el("button", { type: "button", class: "group-head", "aria-expanded": "false", onclick: () => toggleGroup(id) },
-    group.icon ? el("span", { class: "group-icon", "aria-hidden": "true", text: group.icon }) : null,
-    el("span", { class: "group-title", text: group.title }),
+    icon ? el("span", { class: "group-icon", "aria-hidden": "true", text: icon }) : null,
+    el("span", { class: "group-head-text" },
+      el("span", { class: "group-title", text: title }),
+      desc ? el("span", { class: "group-desc", text: desc }) : null,
+    ),
     mod, count,
     el("span", { class: "chev", "aria-hidden": "true" }),
   );
-  const body = el("div", { class: "group-body", hidden: true }, ...group.items.map((item) => buildItem(item, id)));
-  const parts = { root: el("section", { class: "group" }, head, body), head, body, mod, count, advanced, paths: group.items.map((item) => item.path), test: null };
-  if ((!advanced && group.key === "fish") || group.key === "fish_advanced") {
-    parts.test = el("button", { type: "button", "data-test": "", text: "试听当前设置", onclick: testWithSettings });
+  const body = el("div", { class: "group-body", hidden: true }, ...items.map((item) => buildItem(item, id)));
+  const shortTitle = `${icon ? `${icon} ` : ""}${title}`;
+  const parts = {
+    root: el("section", { class: "group", id: `sec-${id.replace(":", "-")}` }, head, body),
+    head, body, mod, count, advanced, shortTitle,
+    paths: items.map((item) => item.path),
+    test: null,
+  };
+  if (withTest) {
+    parts.test = el("button", { type: "button", class: "soft", "data-test": "", text: "试听当前设置", onclick: testWithSettings });
     body.append(el("div", { class: "group-foot" }, parts.test));
   }
   groupEls.set(id, parts);
@@ -583,23 +1203,56 @@ function indexGroups(next) {
 
 function loadGroups(next) {
   indexGroups(next);
-  controls.clear(); rows.clear(); groupEls.clear();
+  controls.clear(); rows.clear(); groupEls.clear(); navPills.clear();
   form = {}; secrets = {}; errors = {};
   for (const item of itemIndex.values()) form[item.path] = clone(item.value);
-  for (const [container, advanced] of [[els.groups, false], [els.advancedGroups, true]]) {
-    container.replaceChildren();
-    for (const group of next) {
-      const items = group.items.filter((item) => commonPaths.has(item.path) !== advanced);
-      if (!items.length) continue;
-      const title = !advanced && group.key === "fish_advanced" ? "语速与音量" : group.title;
-      container.append(buildGroup({ ...group, title, items }, advanced));
-    }
+
+  const placed = new Set();
+  els.groups.replaceChildren();
+  els.advancedGroups.replaceChildren();
+  els.sectionNav.replaceChildren();
+
+  for (const section of COMMON_LAYOUT) {
+    const items = section.paths.map((p) => itemIndex.get(p)).filter(Boolean);
+    if (!items.length) continue;
+    for (const item of items) placed.add(item.path);
+    els.groups.append(buildSection(section, items, false));
   }
+
+  for (const section of ADVANCED_LAYOUT) {
+    const items = section.paths.map((p) => itemIndex.get(p)).filter(Boolean);
+    if (!items.length) continue;
+    for (const item of items) placed.add(item.path);
+    els.advancedGroups.append(buildSection(section, items, true));
+  }
+
+  // 自动兜底：若未来 _conf_schema.json 新增了尚未编排的字段，自动放入高级扩展组，无需改前端代码
+  const unplaced = [...itemIndex.values()].filter((item) => !placed.has(item.path));
+  if (unplaced.length) {
+    els.advancedGroups.append(buildSection({
+      id: "adv:extra",
+      icon: "🧩",
+      title: "其他高级选项",
+      desc: "扩展配置项",
+    }, unplaced, true));
+  }
+
+  // 生成顶部分类快捷跳转胶囊
+  for (const [id, parts] of groupEls) {
+    const pill = el("button", {
+      type: "button",
+      class: `nav-pill${parts.advanced ? " is-adv" : ""}`,
+      text: parts.shortTitle,
+      onclick: () => jumpToGroup(id),
+    });
+    navPills.set(id, pill);
+    els.sectionNav.append(pill);
+  }
+
   applyVisibility();
   refresh();
 }
 
-// 保存成功后：用后端整理过的值更新表单（比如去重、补默认值），不重建 DOM
 function adoptSaved(next) {
   indexGroups(next);
   errors = {};
@@ -621,7 +1274,6 @@ function showWarnings(list) {
   els.warningsList.replaceChildren(...list.map((text) => el("p", { text: `⚠ ${text}` })));
 }
 
-// 返回 true = 保存成功（或本来就没有要保存的）
 async function saveSettings() {
   const values = collectValues();
   if (!Object.keys(values).length) return true;
@@ -654,12 +1306,23 @@ function discardSettings() {
     controls.get(item.path)?.set(item.value);
   }
   errors = {};
+  onlyDirty = false;
   refresh();
+  applyVisibility();
 }
 
-// ---------- 事件 ----------
+// ---------- 事件绑定 ----------
 els.tabVoices.addEventListener("click", () => setTab("voices"));
+els.tabBindings.addEventListener("click", () => setTab("bindings"));
 els.tabSettings.addEventListener("click", () => setTab("settings"));
+
+els.tagChips.addEventListener("click", (event) => {
+  const btn = event.target.closest("button");
+  if (!btn) return;
+  if (btn.dataset.insertTag) insertTestTag(btn.dataset.insertTag, null);
+  else if (btn.dataset.insertWrap) insertTestTag(null, btn.dataset.insertWrap);
+});
+
 els.add.addEventListener("click", () => {
   if (!els.formCard.hidden) { resetForm(); return; }
   openForm(true);
@@ -674,16 +1337,61 @@ els.testForm.addEventListener("click", () => {
   if (!els.id.value.trim()) toast("先填写音色 ID", true);
   else testVoice({ id: els.id.value });
 });
+
+// 多音色绑定事件
+els.addBind.addEventListener("click", () => {
+  if (!els.bindFormCard.hidden) { resetBindForm(); return; }
+  openBindForm(true);
+  if (!els.bindFormCard.hidden) {
+    els.bindFormCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    els.bindTarget.focus({ preventScroll: true });
+  }
+});
+els.bindScopeGroup.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-scope]");
+  if (btn) setBindScope(btn.dataset.scope);
+});
+els.bindTarget.addEventListener("input", () => renderBindCandidates());
+els.testBindVoice.addEventListener("click", () => {
+  if (els.bindVoice.value) testVoice({ name: els.bindVoice.value });
+});
+els.bindFormCard.addEventListener("submit", (event) => { event.preventDefault(); saveBinding(); });
+els.cancelBind.addEventListener("click", resetBindForm);
+els.bindFilters.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-bind-filter]");
+  if (!btn) return;
+  bindFilter = btn.dataset.bindFilter;
+  renderBindings();
+});
+
+// 设置与全局快捷键
 els.playerClose.addEventListener("click", closePlayer);
-els.search.addEventListener("input", () => { query = els.search.value.trim().toLowerCase(); applyVisibility(); });
+els.search.addEventListener("input", () => {
+  query = els.search.value.trim().toLowerCase();
+  els.searchClear.hidden = !els.search.value;
+  applyVisibility();
+});
+els.searchClear.addEventListener("click", () => {
+  els.search.value = "";
+  query = "";
+  els.searchClear.hidden = true;
+  applyVisibility();
+  els.search.focus();
+});
+els.filterDirty.addEventListener("click", () => {
+  onlyDirty = !onlyDirty;
+  refresh();
+  applyVisibility();
+});
 els.advancedToggle.addEventListener("click", () => {
   advancedOpen = !advancedOpen;
   applyVisibility();
 });
 els.toggleAll.addEventListener("click", () => {
-  advancedOpen = !allOpen();
+  const shouldOpen = !allOpen();
+  advancedOpen = shouldOpen;
   openGroups.clear();
-  if (advancedOpen) for (const id of groupEls.keys()) openGroups.add(id);
+  if (shouldOpen) for (const id of groupEls.keys()) openGroups.add(id);
   applyVisibility();
 });
 els.warningsClose.addEventListener("click", () => showWarnings([]));
@@ -691,11 +1399,21 @@ els.saveSettings.addEventListener("click", saveSettings);
 els.discard.addEventListener("click", discardSettings);
 els.retry.addEventListener("click", () => boot());
 
+window.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+    if (activeTab === "settings" || dirtyCount() > 0) {
+      event.preventDefault();
+      if (dirtyCount() > 0) saveSettings();
+      else toast("当前没有未保存的设置修改");
+    }
+  }
+});
+
 // ---------- 启动 ----------
 function showFatal(message) {
   els.fatalText.textContent = message;
   els.fatal.hidden = false;
-  els.panelVoices.hidden = els.panelSettings.hidden = true;
+  els.panelVoices.hidden = els.panelBindings.hidden = els.panelSettings.hidden = true;
 }
 
 async function boot() {
@@ -713,7 +1431,7 @@ async function boot() {
     showFatal(`加载失败：${errorText(error)}。确认插件已启用后点「重新加载」。`);
     return;
   }
-  setTab(els.tabSettings.getAttribute("aria-selected") === "true" ? "settings" : "voices");
+  setTab(activeTab);
 }
 
 await boot();

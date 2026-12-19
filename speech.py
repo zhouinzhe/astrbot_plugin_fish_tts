@@ -2,7 +2,7 @@
 
 import asyncio
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from astrbot.api import logger
@@ -24,9 +24,10 @@ class Delivery:
 
 
 class Speech:
-    def __init__(self, context, client: FishTTS):
+    def __init__(self, context, client: FishTTS, resolve_voice=None):
         self.context = context
         self.client = client
+        self.resolve_voice = resolve_voice
 
     async def fish_audio(self, text: str, cfg: FishConfig) -> Path:
         return await asyncio.wait_for(
@@ -60,7 +61,12 @@ class Speech:
             if cfg.backend == "fish":
                 if not cfg.fish.api_key:
                     return None
-                path = await self.fish_audio(plan.spoken, cfg.fish)
+                fish_cfg = cfg.fish
+                if self.resolve_voice is not None:
+                    ref_id = await self.resolve_voice(event, session, cfg)
+                    if ref_id != fish_cfg.reference_id:
+                        fish_cfg = replace(fish_cfg, reference_id=ref_id)
+                path = await self.fish_audio(plan.spoken, fish_cfg)
             else:
                 path = await asyncio.wait_for(
                     self._builtin(session, plan.spoken), cfg.tts_timeout or None

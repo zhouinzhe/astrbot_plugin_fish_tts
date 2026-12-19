@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import contextlib
+import inspect
 import time
 from dataclasses import replace
 
@@ -11,12 +12,28 @@ from astrbot.api.star import Context
 from astrbot.api.web import error_response, json_response
 from astrbot.api.web import request as web_request
 
-from . import web_settings
+from . import emotion, web_settings
+from .fish_client import FishError
 from .settings import PLUGIN_NAME, SCHEMA
-from .voice_library import MAX_VOICES, VoiceLibraryError, parse_voice_id
+from .voice_library import (
+    MAX_BINDINGS,
+    MAX_VOICES,
+    VoiceLibraryError,
+    parse_voice_id,
+)
 
 _TEST_TEXT = "你好，这是一条试听语音。"  # 网页里试听时没写文字就用这句
 _TEST_MAX_CHARS = 200  # 试听文字上限：Fish 按字数计费，别一不小心合成一大段
+_SCOPE_NAMES = {
+    "group": "群聊",
+    "private": "私聊",
+    "persona": "人设",
+    "platform": "平台",
+}
+
+
+async def _maybe_await(value):
+    return await value if inspect.isawaitable(value) else value
 
 
 class Console:
@@ -43,10 +60,16 @@ class Console:
 
     def _remove_voice(self, key) -> str:
         was_active = self.voices.active_name
+        before_bindings = len(self.voices.bindings())
         name = self.voices.remove(key)
-        return f"已删除「{name}」" + (
-            "，它是当前音色，已改回默认音色" if name == was_active else ""
-        )
+        removed_bindings = before_bindings - len(self.voices.bindings())
+        notes = []
+        if name == was_active:
+            notes.append("它是全局默认音色，已改回默认设置")
+        if removed_bindings > 0:
+            notes.append(f"同时解除了 {removed_bindings} 条关联绑定")
+        suffix = f"（{'；'.join(notes)}）" if notes else ""
+        return f"已删除「{name}」{suffix}"
 
     def _clear_voice(self) -> str:
         self.voices.clear_active()
@@ -66,16 +89,28 @@ class Console:
                 "POST",
                 "设置：保存修改（整批校验，有错就都不保存）",
             ),
-            ("voices", self.web_voices, "GET", "音色库：列表和当前状态"),
+            ("voices", self.web_voices, "GET", "音色库：列表、多音色绑定和候选目标"),
             (
                 "voices/save",
                 self.web_voice_save,
                 "POST",
-                "音色库：添加或修改音色（名称、音色 ID、备注）",
+                "音色库：添加、修改或重命名音色（名称、音色 ID、备注）",
             ),
-            ("voices/use", self.web_voice_use, "POST", "音色库：切换音色"),
+            ("voices/use", self.web_voice_use, "POST", "音色库：切换全局默认音色"),
             ("voices/remove", self.web_voice_remove, "POST", "音色库：删除音色"),
             ("voices/default", self.web_voice_default, "POST", "音色库：改回默认音色"),
+            (
+                "voices/bind",
+                self.web_voice_bind,
+                "POST",
+                "多音色绑定：添加或更新群聊/私聊/人设/平台绑定",
+            ),
+            (
+                "voices/unbind",
+                self.web_voice_unbind,
+                "POST",
+                "多音色绑定：移除一条绑定规则",
+            ),
             (
                 "voices/test",
                 self.web_voice_test,
@@ -86,9 +121,72 @@ class Console:
         for path, handler, method, desc in routes:
             context.register_web_api(f"/{PLUGIN_NAME}/{path}", handler, [method], desc)
 
-    def _voice_state(self) -> dict:
+    async def _discover_targets(self) -> dict:
+        """收集可供一键点选的候选目标：AstrBot 人设、已接入平台、最近活跃群聊/私聊。"""
+        personas: list[str] = []
+        seen_personas: set[str] = set()
+        pm = getattr(self.plugin.context, "persona_manager", None)
+        get_all = getattr(pm, "get_all_personas", None)
+        raw_personas = []
+        if callable(get_all):
+            with contextlib.suppress(Exception):
+                raw_personas = await _maybe_await(get_all()) or []
+        elif isinstance(getattr(pm, "personas_v3", None), list):
+            raw_personas = pm.personas_v3
+
+        for item in raw_personas:
+            if isinstance(item, dict):
+                pid = item.get("persona_id") or item.get("name") or ""
+            else:
+                pid = getattr(item, "persona_id", "") or getattr(item, "name", "") or ""
+            pid = " ".join(str(pid).split())
+            if pid and pid != "[%None]" and pid.casefold() not in seen_personas:
+                seen_personas.add(pid.casefold())
+                personas.append(pid)
+
+        platforms: list[dict] = []
+        seen_platforms: set[str] = set()
+
+        def _add_platform(pid: str, ptype: str = "") -> None:
+            pid = str(pid or "").strip()
+            ptype = str(ptype or "").strip()
+            if not pid:
+                return
+            low = pid.casefold()
+            if low in seen_platforms:
+                return
+            seen_platforms.add(low)
+            platforms.append({"id": pid, "type": ptype})
+
+        plat_mgr = getattr(self.plugin.context, "platform_manager", None)
+        get_insts = getattr(plat_mgr, "get_insts", None)
+        if callable(get_insts):
+            with contextlib.suppress(Exception):
+                for inst in get_insts() or ():
+                    meta_fn = getattr(inst, "meta", None)
+                    meta = meta_fn() if callable(meta_fn) else None
+                    iid = getattr(meta, "id", "") or getattr(inst, "id", "") or ""
+                    iname = getattr(meta, "name", "") or getattr(inst, "name", "") or ""
+                    _add_platform(iid or iname, iname if iid else "")
+
+        recent_fn = getattr(self.plugin, "recent_chats", None)
+        chats = recent_fn() if callable(recent_fn) else []
+        for chat in chats:
+            _add_platform(chat.get("platform", ""), chat.get("platform_type", ""))
+
+        return {
+            "personas": personas,
+            "platforms": platforms,
+            "chats": chats,
+        }
+
+    async def _voice_state(self) -> dict:
         cfg = self.plugin.cfg
         active = self.voices.active_name
+        bindings = self.voices.bindings()
+        bind_counts: dict[str, int] = {}
+        for b in bindings:
+            bind_counts[b.voice] = bind_counts.get(b.voice, 0) + 1
         return {
             "voices": [
                 {
@@ -96,14 +194,26 @@ class Console:
                     "id": voice.id,
                     "note": voice.note,
                     "active": name == active,
+                    "bindings_count": bind_counts.get(name, 0),
                 }
                 for name, voice in self.voices.items()
             ],
+            "bindings": [
+                {
+                    "scope": b.scope,
+                    "target": b.target,
+                    "voice": b.voice,
+                    "note": b.note,
+                }
+                for b in bindings
+            ],
+            "targets": await self._discover_targets(),
             "active": active,
             "default_id": (self.config.get("fish") or {}).get("reference_id", ""),
             "backend": cfg.backend,
             "has_key": bool(cfg.fish.api_key),
             "max_voices": MAX_VOICES,
+            "max_bindings": MAX_BINDINGS,
             "test_max_chars": _TEST_MAX_CHARS,
         }
 
@@ -112,7 +222,7 @@ class Console:
             message = await self._voice_apply(action)
         except VoiceLibraryError as exc:
             return error_response(str(exc), status_code=400)
-        return json_response({"message": message, **self._voice_state()})
+        return json_response({"message": message, **(await self._voice_state())})
 
     @staticmethod
     async def _web_body() -> dict:
@@ -120,15 +230,21 @@ class Console:
         return body if isinstance(body, dict) else {}
 
     async def web_voices(self):
-        return json_response(self._voice_state())
+        return json_response(await self._voice_state())
 
     async def web_voice_save(self):
         body = await self._web_body()
 
         def action() -> str:
+            old_name = body.get("old_name")
             saved, replaced = self.voices.add(
-                body.get("name"), body.get("id"), body.get("note")
+                body.get("name"),
+                body.get("id"),
+                body.get("note"),
+                old_name=old_name,
             )
+            if old_name and str(old_name).strip() and str(old_name).strip() != saved:
+                return f"已重命名并更新为「{saved}」"
             return f"{'已更新' if replaced else '已保存'}「{saved}」"
 
         return await self._web_edit(action)
@@ -136,7 +252,9 @@ class Console:
     async def web_voice_use(self):
         body = await self._web_body()
         return await self._web_edit(
-            lambda: f"已切换到「{self.voices.use(body.get('name'))}」，下一条语音起生效"
+            lambda: (
+                f"已将全局默认切换到「{self.voices.use(body.get('name'))}」，未命中专属绑定的聊天将使用它"
+            )
         )
 
     async def web_voice_remove(self):
@@ -145,6 +263,34 @@ class Console:
 
     async def web_voice_default(self):
         return await self._web_edit(self._clear_voice)
+
+    async def web_voice_bind(self):
+        body = await self._web_body()
+
+        def action() -> str:
+            binding, replaced = self.voices.bind(
+                body.get("scope"),
+                body.get("target"),
+                body.get("voice"),
+                body.get("note"),
+                old_scope=body.get("old_scope"),
+                old_target=body.get("old_target"),
+            )
+            kind = _SCOPE_NAMES.get(binding.scope, binding.scope)
+            verb = "已更新绑定" if replaced else "已绑定"
+            return f"{verb}：{kind}「{binding.target}」→ 音色「{binding.voice}」"
+
+        return await self._web_edit(action)
+
+    async def web_voice_unbind(self):
+        body = await self._web_body()
+
+        def action() -> str:
+            removed = self.voices.unbind(body.get("scope"), body.get("target"))
+            kind = _SCOPE_NAMES.get(removed.scope, removed.scope)
+            return f"已解除{kind}「{removed.target}」的音色绑定"
+
+        return await self._web_edit(action)
 
     # ---------- 插件页面：全部设置 ----------
     async def web_settings_get(self):
@@ -204,7 +350,7 @@ class Console:
                 "errors": {},
                 "warnings": result.warnings,
                 "groups": web_settings.describe(SCHEMA, self.config),
-                "voice": self._voice_state(),
+                "voice": await self._voice_state(),
             }
         )
 
@@ -223,6 +369,14 @@ class Console:
             return error_response(
                 "还没有填写 Fish API Key（插件设置 → Fish 语音合成）", status_code=400
             )
+        if cfg.emotion is not None:
+            text = " ".join(
+                emotion.unwrap_non_tags(
+                    emotion.normalize(text, cfg.emotion), cfg.emotion
+                ).split()
+            )
+            if not text:
+                return error_response("试听文字里不能只有空白或空标签", status_code=400)
         try:
             if body.get("name"):
                 label, voice = self.voices.get(body["name"])
@@ -232,7 +386,7 @@ class Console:
                 label = f"{reference_id[:8]}…"
             else:
                 reference_id = cfg.fish.reference_id
-                label = self.voices.active_name or "当前音色"
+                label = self.voices.active_name or "默认音色"
         except VoiceLibraryError as exc:
             return error_response(str(exc), status_code=400)
         if self._test_lock.locked():
@@ -254,7 +408,14 @@ class Console:
                 return error_response(
                     f"超过 {cfg.tts_timeout:g} 秒没有返回", status_code=504
                 )
-            except Exception as exc:  # noqa: BLE001  含 FishError
+            except FishError as exc:
+                if exc.status == 0 and "超时" in str(exc):
+                    return error_response(
+                        f"超过 {cfg.tts_timeout:g} 秒没有返回", status_code=504
+                    )
+                logger.warning(f"[fish_tts] 网页试听失败: {exc}")
+                return error_response(f"合成失败：{exc}", status_code=502)
+            except Exception as exc:  # noqa: BLE001
                 logger.warning(f"[fish_tts] 网页试听失败: {exc}")
                 return error_response(f"合成失败：{exc}", status_code=502)
         return json_response(

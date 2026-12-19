@@ -53,6 +53,9 @@ def test_unwrap_non_tags():
     assert (
         e.unwrap_non_tags("[注意] 选 [A] [happy] 好", rules) == "注意 选 A [happy] 好"
     )
+    assert (
+        e.unwrap_non_tags("访问 m[i][j] 和 a[0][1]", rules) == "访问 m[i][j] 和 a[0][1]"
+    )
 
 
 # ---------- Fish Audio S3 Pro 成对作用域标签 ----------
@@ -68,7 +71,9 @@ def test_has_tags_bracket_and_scoped():
     rules = e.make_rules("english")
     assert e.has_tags("[happy] 你好", rules) is True
     assert e.has_tags("普通文字", rules) is False
-    assert e.has_tags("<div>hi</div> <br> <|speaker:0|> <https://a.com>", rules) is False
+    assert (
+        e.has_tags("<div>hi</div> <br> <|speaker:0|> <https://a.com>", rules) is False
+    )
     assert e.has_tags("[TODO] [1] [注意]", rules) is False
     for tag in e.SCOPED_TAGS:
         assert e.has_tags(f"<{tag}>测试</{tag}>", rules) is True
@@ -130,13 +135,13 @@ def test_normalize_scoped_tags_case_and_nesting():
 def test_normalize_scoped_tags_max_tags_budget():
     rules = e.make_rules("english", max_tags=2)
     assert (
-        e.normalize(
-            "[happy] <whisper>你好</whisper> <emphasis>世界</emphasis>", rules
-        )
+        e.normalize("[happy] <whisper>你好</whisper> <emphasis>世界</emphasis>", rules)
         == "[happy] <whisper>你好</whisper> 世界"
     )
     rules_one = e.make_rules("english", max_tags=1)
-    assert e.normalize("<soft><slow>晚安</slow></soft>", rules_one) == "<soft>晚安</soft>"
+    assert (
+        e.normalize("<soft><slow>晚安</slow></soft>", rules_one) == "<soft>晚安</soft>"
+    )
     assert (
         e.normalize("<whisper>嘘</whisper> [happy] 听好了", rules_one)
         == "<whisper>嘘</whisper>  听好了"
@@ -155,9 +160,7 @@ def test_normalize_strips_orphan_and_crossed_scoped_tags():
     # 嵌套内的孤立标签与交叉标签
     rules_all = e.make_rules("english", max_tags=6)
     assert e.normalize("<soft><whisper>晚安</soft>", rules_all) == "<soft>晚安</soft>"
-    assert (
-        e.normalize("<soft>a </whisper> b</soft>", rules_all) == "<soft>a  b</soft>"
-    )
+    assert e.normalize("<soft>a </whisper> b</soft>", rules_all) == "<soft>a  b</soft>"
     assert (
         e.normalize("<soft>a <slow>b</soft> c</slow>", rules_all)
         == "<soft>a b</soft> c"
@@ -168,7 +171,10 @@ def test_normalize_and_unwrap_preserve_unknown_angle_tokens():
     rules = e.make_rules("english", max_tags=6)
     text = "<|speaker:0|> <div>[注意] <Whisper>你好</Whisper></div> <https://a.com>"
     norm = e.normalize(text, rules)
-    assert norm == "<|speaker:0|> <div>[注意] <whisper>你好</whisper></div> <https://a.com>"
+    assert (
+        norm
+        == "<|speaker:0|> <div>[注意] <whisper>你好</whisper></div> <https://a.com>"
+    )
     unwrapped = e.unwrap_non_tags(norm, rules)
     assert (
         unwrapped

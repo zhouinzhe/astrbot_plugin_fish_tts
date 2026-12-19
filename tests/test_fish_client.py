@@ -49,6 +49,12 @@ def test_payload_latency_s3_pro_default():
     assert "latency" not in fc.build_payload("hi", cfg(latency="balanced"))
     assert fc.build_payload("hi", cfg(latency="low"))["latency"] == "low"
     assert fc.build_payload("hi", cfg(latency="normal"))["latency"] == "normal"
+    s3_payload = fc.build_payload("hi", cfg(model="s3-pro", temperature=0.7, top_p=0.8))
+    assert "temperature" not in s3_payload and "top_p" not in s3_payload
+    s2_payload = fc.build_payload(
+        "hi", cfg(model="s2.1-pro", temperature=0.7, top_p=0.8)
+    )
+    assert s2_payload["temperature"] == 0.7 and s2_payload["top_p"] == 0.8
 
 
 def test_payload_language():

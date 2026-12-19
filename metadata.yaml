@@ -1,8 +1,8 @@
 name: astrbot_plugin_fish_tts
 display_name: Fish TTS优化
-short_desc: Fish Audio 短句转语音、长文发文字。支持 S3 Pro / S2 情绪标签、多音色试听、主动消息和语音记忆。
-desc: 直连 Fish Audio 或使用 AstrBot TTS，按朗读字数选择语音或文字。支持链接保留、同轮语音去重、定时消息与引用记忆。控制台可管理音色、试听，常用与高级设置分开展示。
-version: "4.1.0"
+short_desc: Fish Audio 短句转语音、长文发文字。支持 S3 Pro 标签、多音色会话/人设绑定、试听、主动消息与语音记忆。
+desc: 直连 Fish Audio 或使用 AstrBot TTS，按朗读字数选择语音或文字。支持按群聊/私聊/人设/平台绑定专属音色、链接保留、同轮语音去重、定时消息与引用记忆。控制台可管理音色、多音色绑定和试听，设置分类清晰易用。
+version: "4.1.1"
 astrbot_version: ">=4.30.0"
 author: zhouinzhe
 repo: https://github.com/zhouinzhe/astrbot_plugin_fish_tts
@@ -14,5 +14,5 @@ views:
   - name: console
     target: plugin_page
     title: 控制台
-    description: 管理音色和试听，调整常用设置，按需展开高级设置
+    description: 管理音色库、多音色会话/人设绑定与试听，调整核心与高级设置
     icon: logo.png

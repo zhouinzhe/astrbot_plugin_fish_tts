@@ -320,13 +320,21 @@ def unwrap_non_tags(text: str, rules: EmotionRules) -> str:
     """送去合成前用：不是情绪标签的短方括号（[注意]、[A]）去掉括号只留内容。
 
     S2/S3 会把方括号里的内容当成语气指令，留着括号容易让 [注意] 这类普通文字被当成指令而不念出来；
-    不影响 <whisper>...</whisper> 和 <|...|> 等尖括号标记。
+    不影响 m[i][j] 这类连续下标，也不影响 <whisper>...</whisper> 和 <|...|> 等尖括号标记。
     """
     text = text or ""
     if "[" not in text and "［" not in text:
         return text
-
-    def repl(m: "re.Match") -> str:
-        return m.group(0) if is_tag(m.group(1), rules) else m.group(1)
-
-    return _TAG.sub(repl, text)
+    out, pos, prev_tag_end = [], 0, -1
+    for m in _TAG.finditer(text):
+        out.append(text[pos : m.start()])
+        if m.start() > 0 and text[m.start() - 1] in "]］" and m.start() != prev_tag_end:
+            out.append(m.group(0))
+        elif is_tag(m.group(1), rules):
+            prev_tag_end = m.end()
+            out.append(m.group(0))
+        else:
+            out.append(m.group(1))
+        pos = m.end()
+    out.append(text[pos:])
+    return "".join(out)

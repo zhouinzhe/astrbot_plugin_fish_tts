@@ -13,15 +13,20 @@ from .settings import Settings
 _CODE_FENCE = re.compile(r"```.*?```", re.DOTALL)
 _MD_IMAGE = re.compile(r"!\[[^\]]*\]\(\s*<?([^)\s>]*)>?[^)]*\)")
 _MD_LINK = re.compile(r"\[([^\]]*)\]\(\s*<?([^)\s>]*)>?[^)]*\)")
-# 只匹配 ASCII 的 URL 字符：URL 后面紧跟中文时不会把中文吞掉；末尾的标点（. , ) 等）也不会算进链接
+# 只匹配 ASCII 的 URL 字符：URL 后面紧跟中文时不会把中文吞掉；允许内嵌成对圆括号（如维基百科），末尾标点不算进链接
 _URL = re.compile(
-    r"(?:https?://|ftp://|www\.)[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]*[A-Za-z0-9\-_~/#=&%]",
+    r"(?:https?://|ftp://|www\.)"
+    r"(?:[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]|\([A-Za-z0-9\-._~:/?#@!$&'*+,;=%]*\))*"
+    r"(?:[A-Za-z0-9\-_~/#=&%]|\([A-Za-z0-9\-._~:/?#@!$&'*+,;=%]*\))",
     re.IGNORECASE,
 )
 _URL_HEAD = re.compile(r"^(?:https?://|ftp://|www\.)", re.IGNORECASE)
 _MD_QUOTE = re.compile(r"(?m)^\s*(?:>\s?)+")
-_MD_MARK = re.compile(r"[*`~#]+")
-_EMOJI = re.compile("[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d]+")
+# 清理 Markdown 标记，但保留 15~22 里的单波浪号、2*3 里的乘号和 C#/F# 里的井号
+_MD_MARK = re.compile(r"`+|~~+|(?<!\d)\*+|\*+(?!\d)|(?<![A-Za-z])#+")
+_EMOJI = re.compile(
+    "[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d\u20e3]+"
+)
 _SPACES = re.compile(r"\s+")
 _SPEAKABLE = re.compile(r"\w")  # 至少有一个字母/数字/汉字，否则没东西可读
 # 朗读字数：一个汉字 / 假名 / 谚文算 1，一个英文单词或一串数字算 1，标点和空格不算

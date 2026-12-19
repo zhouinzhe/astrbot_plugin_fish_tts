@@ -79,6 +79,12 @@ def test_fish_model_options_and_legacy_free_migration():
     item = _find_item(ws.describe(SCHEMA, legacy_cfg), "fish.model")
     assert item["value"] == "s3-pro-free"
 
+    s1_cfg = {"fish": {"model": "s1"}}
+    assert _find_item(ws.describe(SCHEMA, s1_cfg), "fish.model")["value"] == "s3-pro"
+
+    res = ws.apply(SCHEMA, {}, {"reading": {"custom_filter_patterns": ["<[^>]+>"]}})
+    assert not res.errors and any("<whisper>" in w for w in res.warnings)
+
 
 def test_language_validation():
     for valid in ("", "  ", "ja", "zh-CN", "zh_TW", "en-US", "a" * 35):
